@@ -243,10 +243,12 @@ Dibangun lebih dulu, sebelum ada modul nyata yang memakainya, karena mekanismeny
 **Files:**
 - Create: `src/Pagination/CursorPaginator.php`
 - Create: `src/Pagination/CursorPage.php`
+- Modify: `tests/TestCase.php` (**celah ditemukan: tidak ada satu task pun sebelumnya yang mengatur koneksi database test** — Testbench TIDAK otomatis menyediakan koneksi apa pun, termasuk sqlite `:memory:`, kecuali diatur eksplisit lewat `getEnvironmentSetUp()`. Task 1/2 lolos tanpa ini karena tidak pernah menyentuh DB sama sekali; Task 3 adalah task PERTAMA yang menjalankan query Eloquent sungguhan — lihat Interfaces)
 - Test: `tests/Pagination/CursorPaginatorTest.php`
 
 **Interfaces:**
 - Consumes: `\Illuminate\Database\Eloquent\Builder` apa pun (hasil `baseQuery()` dari modul mana pun, Task 2/4/7/8).
+- `tests/TestCase.php` dapat `getEnvironmentSetUp($app): void` — `$app['config']->set('database.default', 'testbench')`, `$app['config']->set('database.connections.testbench', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => ''])`. Ini jadi fondasi SATU-SATUNYA koneksi DB yang dipakai di seluruh sisa plan (Task 4 dst.) — tidak diulang lagi di task manapun setelah ini.
 - Produces:
   - `CursorPage` (value object, readonly): `items(): array`, `nextCursor(): ?int`, `hasMore(): bool`.
   - `CursorPaginator::paginate(\Illuminate\Database\Eloquent\Builder $query, ?int $cursor, int $perPage = 25): CursorPage` — menambahkan `where('id', '>', $cursor)` hanya kalau `$cursor !== null`, lalu `orderBy('id')->limit($perPage + 1)->get()`. Kalau hasilnya lebih dari `$perPage` baris, potong ke `$perPage` dan `hasMore=true` dengan `nextCursor` = `id` baris terakhir yang disimpan; kalau tidak, `hasMore=false` dan `nextCursor=null`.
@@ -286,7 +288,7 @@ public function test_last_page_has_no_more_and_null_cursor(): void
   Run: `vendor/bin/phpunit tests/Pagination/CursorPaginatorTest.php`
   Expected: FAIL with "Class \"CoreBank\Master\Pagination\CursorPaginator\" not found"
 
-- [ ] **Step 3: Implement `CursorPage` dan `CursorPaginator`**
+- [ ] **Step 3: Implement `CursorPage`, `CursorPaginator`, DAN retrofit `tests/TestCase.php` dengan `getEnvironmentSetUp()` (celah koneksi DB)**
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -296,8 +298,8 @@ public function test_last_page_has_no_more_and_null_cursor(): void
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/Pagination tests/Pagination
-git commit -m "feat: add shared cursor-based paginator for module list views, no OFFSET"
+git add src/Pagination tests/Pagination tests/TestCase.php
+git commit -m "feat: add shared cursor-based paginator for module list views, no OFFSET; configure sqlite test db connection"
 ```
 
 ---

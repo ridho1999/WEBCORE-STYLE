@@ -1,0 +1,35 @@
+{
+    "name": "core-bank/master",
+    "description": "MASTER core: shared module contract and foundation for multi-tenant bank admin",
+    "type": "library",
+    "private": true,
+    "license": "proprietary",
+    "require": {
+        "php": "^8.5",
+        "illuminate/support": "^13",
+        "livewire/livewire": "^3"
+    },
+    "require-dev": {
+        "orchestra/testbench": "^11",
+        "phpunit/phpunit": "^11"
+    },
+    "autoload": {
+        "psr-4": {
+            "CoreBank\\Master\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CoreBank\\Master\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "CoreBank\\Master\\Core\\MasterServiceProvider"
+            ]
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

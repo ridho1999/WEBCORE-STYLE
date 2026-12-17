@@ -497,7 +497,7 @@ Jenis field (`text`, `select`, `date`, `toggle`) dan jenis filter (`text`, `sele
   - `DateRangeFilterApplier` → `whereBetween($column, [$value['from'], $value['to']])`.
   - `FilterTypeRegistry::applierFor(string $type): FilterApplierContract` — melempar `UnknownFilterTypeException` untuk type tak dikenal.
   - `FilterTypeRegistry::resolveSource(mixed $source): array` — `is_callable($source) ? $source() : $source`; dipakai sebelum menampilkan opsi filter `select` (dan field form `select`, lewat `FieldTypeRegistry::resolveSource()` yang sama persis). Modul mendeklarasikan `source` sebagai array statis (mis. `['active','inactive']`) ATAU `\Closure` yang mengembalikan array (mis. lookup dinamis ke tabel kota/merchant: `fn () => City::pluck('name','id')->toArray()`) — keduanya lewat jalur katalog yang sama, bukan jenis filter baru per sumber data.
-  - `MerchantModule::formFields()` → `[name(text, rules=['required','string','max:255']), status(select, source=['active','inactive'], rules=['required','in:active,inactive'])]`.
+  - `MerchantModule::formFields()` → `[mid(text, rules=['required','string','max:255','unique:merchants,mid']), name(text, rules=['required','string','max:255']), status(select, source=['active','inactive'], rules=['required','in:active,inactive'])]`. **`mid` ditambah sebagai retrofit di Task 6** (lihat catatan di sana) — tanpanya `CrudActionService::create()` tidak pernah bisa menulis baris apa pun, karena kolom ini NOT NULL tanpa default di skema (Task 4).
   - `MerchantModule::filters()` → `[status(select, source=['active','inactive']), created_at(date_range)]`.
 
 - [ ] **Step 1: Write failing tests**
@@ -530,11 +530,19 @@ public function test_applies_expected_constraint_to_query(): void {
 }
 
 // MerchantModuleTest (tambahan)
+// RETROFIT ditemukan di Task 6: formFields() di bawah sebelumnya HANYA mendeklarasikan
+// 'name'/'status', padahal kolom `mid` di skema (lihat Task 4: `$table->string('mid')->unique()`,
+// NOT NULL tanpa default) adalah field bisnis WAJIB (Merchant ID) yang juga harus bisa ditulis —
+// tanpanya CrudActionService::create() (Task 6) TIDAK PERNAH bisa berhasil insert sama sekali,
+// di test maupun produksi (selalu gagal "NOT NULL constraint failed: merchants.mid"). 'mid'
+// ditambah ke formFields() di sini (bukan di Task 6) karena ini kesalahan deklarasi MerchantModule
+// itu sendiri, bukan kesalahan CrudActionService (yang sudah benar menyaring HANYA key yang
+// dideklarasikan modul).
 public function test_declares_form_fields_and_filters(): void
 {
     $module = new MerchantModule();
 
-    $this->assertSame(['name', 'status'], array_column($module->formFields(), 'key'));
+    $this->assertSame(['mid', 'name', 'status'], array_column($module->formFields(), 'key'));
     $this->assertSame(['status', 'created_at'], array_column($module->filters(), 'key'));
 }
 
@@ -542,6 +550,7 @@ public function test_form_fields_declare_validation_rules(): void
 {
     $fields = array_column((new MerchantModule())->formFields(), 'rules', 'key');
 
+    $this->assertSame(['required', 'string', 'max:255', 'unique:merchants,mid'], $fields['mid']);
     $this->assertSame(['required', 'string', 'max:255'], $fields['name']);
     $this->assertSame(['required', 'in:active,inactive'], $fields['status']);
 }
@@ -649,7 +658,9 @@ public function test_create_throws_module_validation_exception_when_rules_fail()
 
 - [ ] **Step 3: Implement `CrudActionService`, `ActionNotEnabledException`, `ModuleValidationException`**
 
-  Tiap method memeriksa flag `actions()` yang relevan lebih dulu. `create()`/`update()`: bangun `$allowed = array_column($module->formFields(), 'key')`, `$safe = array_intersect_key($attributes, array_flip($allowed))`, validasi `$safe` lewat `Validator::make($safe, array_column($module->formFields(), 'rules', 'key'))->validate()` (tangkap `ValidationException` bawaan Laravel, lempar ulang sebagai `ModuleValidationException` membawa `$e->errors()`), lalu panggil method Eloquent standar (`$module->baseQuery()->getModel()->newInstance()->fill($safe)->save()`, dst.) pada model di balik `baseQuery()`. Parameter `$bankCode`/`$role` cukup diterima di signature method, TIDAK dipakai di badan method mana pun pada task ini (lihat Interfaces).
+  Tiap method memeriksa flag `actions()` yang relevan lebih dulu. `create()`/`update()`: bangun `$allowed = array_column($module->formFields(), 'key')`, `$safe = array_intersect_key($attributes, array_flip($allowed))`, validasi `$safe` lewat `Validator::make($safe, $rules)->validate()` (tangkap `ValidationException` bawaan Laravel, lempar ulang sebagai `ModuleValidationException` membawa `$e->errors()`), lalu panggil method Eloquent standar (`$module->baseQuery()->getModel()->newInstance()->fill($safe)->save()`, dst.) pada model di balik `baseQuery()`. Parameter `$bankCode`/`$role` cukup diterima di signature method, TIDAK dipakai di badan method mana pun pada task ini (lihat Interfaces).
+
+  **Bug ditemukan sekaligus diperbaiki saat implementasi: `update()` TIDAK boleh memakai rules SEMUA field seperti `create()`.** Test `test_update_persists_changes_to_existing_row` di atas hanya mengirim `['name' => 'Nama Baru']` (update sebagian/partial — tidak menyertakan `mid`/`status`). Kalau `update()` memvalidasi `$safe` memakai rules LENGKAP dari semua `formFields()` (termasuk `required` pada `mid`/`status` yang tidak dikirim), validasi akan SELALU gagal untuk update parsial apa pun, walau field yang memang dikirim valid. Perbaikan: `validatedAttributes()` menerima parameter `bool $partial` — `create()` memanggil dengan `$partial=false` (rules LENGKAP semua field, baris baru harus valid seutuhnya), `update()` memanggil dengan `$partial=true` (rules disaring HANYA untuk key yang benar-benar ada di `$safe` lewat `array_intersect_key($rules, $safe)`, jadi field yang tidak disentuh tidak ikut diperiksa `required`-nya). **Keterbatasan yang diketahui, belum diuji test manapun di task ini, ditandai untuk pengerasan di masa depan:** rule `unique:merchants,mid` pada `update()` yang tetap menyertakan `mid` (misalnya form edit yang submit ulang seluruh field termasuk yang tidak berubah) akan gagal melawan nilai `mid` milik baris itu sendiri, karena tidak ada mekanisme `->ignore($id)` di sini — perlu Task mendatang (di luar Plan 1) untuk menyelesaikan ini bila form edit penuh benar-benar dibangun.
 
 - [ ] **Step 4: Run test to verify it passes**
 

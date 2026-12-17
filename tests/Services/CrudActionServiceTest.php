@@ -13,14 +13,14 @@ class CrudActionServiceTest extends TestCase
 {
     public function test_create_persists_a_new_row(): void
     {
-        $model = (new CrudActionService())->create(new MerchantModule(), ['name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
+        $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M001', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
 
         $this->assertDatabaseHas('merchants', ['id' => $model->getKey(), 'name' => 'Toko Baru', 'status' => 'active']);
     }
 
     public function test_update_persists_changes_to_existing_row(): void
     {
-        $model = (new CrudActionService())->create(new MerchantModule(), ['name' => 'Nama Lama', 'status' => 'active'], 'demo', 'admin');
+        $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M002', 'name' => 'Nama Lama', 'status' => 'active'], 'demo', 'admin');
 
         (new CrudActionService())->update(new MerchantModule(), $model->getKey(), ['name' => 'Nama Baru'], 'demo', 'admin');
 
@@ -29,7 +29,7 @@ class CrudActionServiceTest extends TestCase
 
     public function test_delete_soft_deletes_instead_of_hard_deleting(): void
     {
-        $model = (new CrudActionService())->create(new MerchantModule(), ['name' => 'Toko Dihapus', 'status' => 'active'], 'demo', 'admin');
+        $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M003', 'name' => 'Toko Dihapus', 'status' => 'active'], 'demo', 'admin');
 
         (new CrudActionService())->delete(new MerchantModule(), $model->getKey(), 'demo', 'admin');
 
@@ -38,7 +38,7 @@ class CrudActionServiceTest extends TestCase
 
     public function test_soft_deleted_row_is_excluded_from_normal_queries(): void
     {
-        $model = (new CrudActionService())->create(new MerchantModule(), ['name' => 'Toko Dihapus', 'status' => 'active'], 'demo', 'admin');
+        $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M004', 'name' => 'Toko Dihapus', 'status' => 'active'], 'demo', 'admin');
         (new CrudActionService())->delete(new MerchantModule(), $model->getKey(), 'demo', 'admin');
 
         $this->assertNull(Merchant::find($model->getKey()));
@@ -61,6 +61,7 @@ class CrudActionServiceTest extends TestCase
     public function test_create_ignores_fields_not_declared_in_form_fields(): void
     {
         $model = (new CrudActionService())->create(new MerchantModule(), [
+            'mid' => 'M005',
             'name' => 'Toko Baru',
             'status' => 'active',
             'is_admin' => true,

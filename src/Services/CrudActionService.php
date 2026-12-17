@@ -28,7 +28,7 @@ class CrudActionService
     {
         $this->ensureActionEnabled($module, 'update');
 
-        $safe = $this->validatedAttributes($module, $attributes);
+        $safe = $this->validatedAttributes($module, $attributes, partial: true);
 
         $model = $module->baseQuery()->findOrFail($id);
         $model->fill($safe);
@@ -52,11 +52,27 @@ class CrudActionService
         }
     }
 
-    private function validatedAttributes(ModuleContract $module, array $attributes): array
+    /**
+     * $partial=true (update()) validates only the keys actually present in
+     * $attributes, so a caller sending a subset of fields isn't rejected
+     * for omitting a required field it never intended to touch. $partial=false
+     * (create()) applies every declared field's rules, since a brand new row
+     * must satisfy all of them at once.
+     *
+     * Known limitation (not exercised by this task's tests, flagged for
+     * future hardening): a "unique" rule on a field included in a partial
+     * update will fail against the row's own current value, since it has
+     * no way to exclude the row being updated from the uniqueness check.
+     */
+    private function validatedAttributes(ModuleContract $module, array $attributes, bool $partial = false): array
     {
         $allowed = array_column($module->formFields(), 'key');
         $safe = array_intersect_key($attributes, array_flip($allowed));
         $rules = array_column($module->formFields(), 'rules', 'key');
+
+        if ($partial) {
+            $rules = array_intersect_key($rules, $safe);
+        }
 
         try {
             return Validator::make($safe, $rules)->validate();

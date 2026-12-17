@@ -41,17 +41,24 @@ class MerchantModule implements ModuleContract
     {
         return [
             [
+                'key' => 'mid',
+                'label' => 'MID',
+                'type' => 'text',
+                'order' => 1,
+                'rules' => ['required', 'string', 'max:255', 'unique:merchants,mid'],
+            ],
+            [
                 'key' => 'name',
                 'label' => 'Nama',
                 'type' => 'text',
-                'order' => 1,
+                'order' => 2,
                 'rules' => ['required', 'string', 'max:255'],
             ],
             [
                 'key' => 'status',
                 'label' => 'Status',
                 'type' => 'select',
-                'order' => 2,
+                'order' => 3,
                 'source' => ['active', 'inactive'],
                 'rules' => ['required', 'in:active,inactive'],
             ],

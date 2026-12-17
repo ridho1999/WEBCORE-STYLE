@@ -58,7 +58,7 @@ class MerchantModuleTest extends TestCase
     {
         $module = new MerchantModule();
 
-        $this->assertSame(['name', 'status'], array_column($module->formFields(), 'key'));
+        $this->assertSame(['mid', 'name', 'status'], array_column($module->formFields(), 'key'));
         $this->assertSame(['status', 'created_at'], array_column($module->filters(), 'key'));
     }
 
@@ -66,6 +66,7 @@ class MerchantModuleTest extends TestCase
     {
         $fields = array_column((new MerchantModule())->formFields(), 'rules', 'key');
 
+        $this->assertSame(['required', 'string', 'max:255', 'unique:merchants,mid'], $fields['mid']);
         $this->assertSame(['required', 'string', 'max:255'], $fields['name']);
         $this->assertSame(['required', 'in:active,inactive'], $fields['status']);
     }

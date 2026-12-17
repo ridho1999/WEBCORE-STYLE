@@ -14,4 +14,13 @@ class Merchant extends Model
 {
     use SoftDeletes;
     use Auditable;
+
+    /**
+     * Dibaca oleh Auditable (snapshot audit) dan ModuleTable::maskSensitiveRows()
+     * (Task 11) — nik (nomor identitas) dimasker di keduanya, bukan cuma salah satu.
+     */
+    public function sensitiveKeys(): array
+    {
+        return ['nik'];
+    }
 }

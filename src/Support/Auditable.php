@@ -3,6 +3,7 @@
 namespace CoreBank\Master\Support;
 
 use CoreBank\Master\Services\AuditService;
+use CoreBank\Master\Services\SensitiveDataService;
 use Illuminate\Support\Arr;
 
 /**
@@ -10,6 +11,11 @@ use Illuminate\Support\Arr;
  * Resolves AuditService via the container (never `new AuditService()`) so
  * tests can swap in a fake that throws, proving CrudActionService's
  * transaction wrapping (Task 10 retrofit) rolls back the whole operation.
+ *
+ * Retrofit (Task 11): before/after snapshots are masked via
+ * SensitiveDataService::mask() for any key the model declares in its
+ * (optional) sensitiveKeys(): array method, before ever reaching
+ * AuditService::record() — the audit trail itself never sees plaintext PII.
  */
 trait Auditable
 {
@@ -21,7 +27,7 @@ trait Auditable
                 get_class($model),
                 $model->getKey(),
                 [],
-                $model->getAttributes(),
+                static::maskSensitiveSnapshot($model, $model->getAttributes()),
                 (string) (auth()->id() ?? 'system'),
             );
         });
@@ -42,8 +48,8 @@ trait Auditable
                 'updated',
                 get_class($model),
                 $model->getKey(),
-                $before,
-                $changes,
+                static::maskSensitiveSnapshot($model, $before),
+                static::maskSensitiveSnapshot($model, $changes),
                 (string) (auth()->id() ?? 'system'),
             );
         });
@@ -53,10 +59,19 @@ trait Auditable
                 'deleted',
                 get_class($model),
                 $model->getKey(),
-                $model->getOriginal(),
+                static::maskSensitiveSnapshot($model, $model->getOriginal()),
                 [],
                 (string) (auth()->id() ?? 'system'),
             );
         });
+    }
+
+    private static function maskSensitiveSnapshot($model, array $attributes): array
+    {
+        if (! method_exists($model, 'sensitiveKeys')) {
+            return $attributes;
+        }
+
+        return app(SensitiveDataService::class)->mask($attributes, $model->sensitiveKeys());
     }
 }

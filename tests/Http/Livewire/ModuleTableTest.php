@@ -99,4 +99,26 @@ class ModuleTableTest extends TestCase
         Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
             ->assertSet('rows', fn ($rows) => count($rows) === 1);
     }
+
+    /**
+     * Retrofit (Task 11 — celah PDP): sebelum ini, kolom sensitif (nik) hanya
+     * tersamar di audit log/export, TETAP PLAINTEXT di $rows yang benar-benar
+     * sampai ke layar (dan ke payload Livewire sisi klien).
+     */
+    public function test_rendered_rows_mask_sensitive_columns(): void
+    {
+        DB::table('merchants')->insert([
+            'mid' => 'M999',
+            'name' => 'Toko Sensitif',
+            'status' => 'active',
+            'nik' => '3171000000000001',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->assertSet('rows', function ($rows) {
+                return $rows[0]['nik'] === '********' && $rows[0]['nik'] !== '3171000000000001';
+            });
+    }
 }

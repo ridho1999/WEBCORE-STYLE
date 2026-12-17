@@ -2,9 +2,11 @@
 
 namespace CoreBank\Master\Http\Livewire;
 
+use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Pagination\CursorPaginator;
+use CoreBank\Master\Services\SensitiveDataService;
 use Illuminate\View\View;
 use Livewire\Component;
 
@@ -89,11 +91,35 @@ class ModuleTable extends Component
         $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
         $page = app(CursorPaginator::class)->paginate($module->baseQuery(), $cursor, 25);
 
-        $this->rows = array_map(
+        $rows = array_map(
             static fn ($row) => $row->toArray(),
             $page->items()
         );
+
+        // Retrofit (Task 11 — celah PDP): sebelum ini, kolom yang dideklarasikan
+        // model sebagai sensitif (sensitiveKeys()) hanya tersamar di audit log dan
+        // export — TETAP PLAINTEXT di satu-satunya tampilan list yang benar-benar
+        // dipakai user. Dipanggil di sini (satu-satunya titik $rows diisi, lihat
+        // Task 4 retrofit yang memusatkan mount()/nextPage()/previousPage() ke
+        // loadPage() ini) supaya tidak ada jalur navigasi yang luput.
+        $this->rows = $this->maskSensitiveRows($rows, $module);
         $this->hasMore = $page->hasMore();
+    }
+
+    private function maskSensitiveRows(array $rows, ModuleContract $module): array
+    {
+        $model = $module->baseQuery()->getModel();
+
+        if (! method_exists($model, 'sensitiveKeys')) {
+            return $rows;
+        }
+
+        $sensitiveKeys = $model->sensitiveKeys();
+
+        return array_map(
+            static fn ($row) => app(SensitiveDataService::class)->mask($row, $sensitiveKeys),
+            $rows
+        );
     }
 
     public function render(): View

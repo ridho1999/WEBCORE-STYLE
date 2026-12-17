@@ -26,6 +26,11 @@ abstract class TestCase extends Orchestra
             'database' => ':memory:',
             'prefix' => '',
         ]);
+
+        // Retrofit (ditemukan di Task 4): Livewire menandatangani/mengenkripsi checksum
+        // komponen di setiap request test (Livewire::test()), jadi butuh app key yang valid
+        // walau package ini tidak pernah mengenkripsi apa pun secara langsung sendiri.
+        $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
     }
 
     protected function defineDatabaseMigrations(): void

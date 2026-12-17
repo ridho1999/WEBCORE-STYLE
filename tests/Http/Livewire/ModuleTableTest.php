@@ -3,12 +3,42 @@
 namespace CoreBank\Master\Tests\Http\Livewire;
 
 use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 
 class ModuleTableTest extends TestCase
 {
+    /**
+     * Retrofit (Task 12): sejak mount() memeriksa feature gate + permission,
+     * SEMUA test di file ini (yang selalu pakai bankCode=demo, role=admin,
+     * moduleKey=merchant) butuh baris ini ada supaya tetap lolos seperti
+     * sebelumnya — kecuali test yang SENGAJA menguji skenario ditolak di bawah,
+     * yang menghapus/menghindari salah satu baris ini secara eksplisit.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'merchant',
+            'active' => true,
+            'activated_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'demo',
+            'role' => 'admin',
+            'module_key' => 'merchant',
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
     private function seedMerchants(int $count): void
     {
         $rows = [];
@@ -120,5 +150,63 @@ class ModuleTableTest extends TestCase
             ->assertSet('rows', function ($rows) {
                 return $rows[0]['nik'] === '********' && $rows[0]['nik'] !== '3171000000000001';
             });
+    }
+
+    /**
+     * Retrofit (Task 12): middleware route hanya membungkus request HTTP
+     * pertama — interaksi Livewire berikutnya lewat endpoint internal yang
+     * tidak dilindungi middleware itu, jadi ModuleTable harus memeriksa ulang
+     * sendiri di mount().
+     */
+    public function test_mount_denies_when_feature_inactive_even_though_component_can_be_mounted(): void
+    {
+        DB::table('tenant_feature_flags')->where('module_key', 'merchant')->delete();
+
+        $this->expectException(ModuleAccessDeniedException::class);
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+    }
+
+    public function test_mount_denies_when_role_lacks_permission(): void
+    {
+        // Feature aktif (dari setUp()), tapi role 'teller' tidak punya baris
+        // menu_permissions apa pun (hanya 'admin' yang di-seed di setUp()).
+        $this->expectException(ModuleAccessDeniedException::class);
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'teller']);
+    }
+
+    public function test_mount_allows_when_both_checks_pass(): void
+    {
+        $this->seedMerchants(1);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->assertSet('rows', fn ($rows) => count($rows) > 0);
+    }
+
+    public function test_mount_denial_due_to_inactive_feature_is_audited(): void
+    {
+        DB::table('tenant_feature_flags')->where('module_key', 'merchant')->delete();
+
+        try {
+            Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+        } catch (ModuleAccessDeniedException) {
+        }
+
+        $row = DB::table('audit_logs')->where('action', 'access_denied')->first();
+        $this->assertNotNull($row);
+        $after = json_decode($row->after, true);
+        $this->assertSame('feature_inactive', $after['reason']);
+    }
+
+    public function test_mount_denial_due_to_missing_permission_is_audited(): void
+    {
+        try {
+            Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'teller']);
+        } catch (ModuleAccessDeniedException) {
+        }
+
+        $row = DB::table('audit_logs')->where('action', 'access_denied')->first();
+        $this->assertNotNull($row);
+        $after = json_decode($row->after, true);
+        $this->assertSame('permission_denied', $after['reason']);
     }
 }

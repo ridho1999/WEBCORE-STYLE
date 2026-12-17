@@ -3,9 +3,13 @@
 namespace CoreBank\Master\Http\Livewire;
 
 use CoreBank\Master\Modules\Contracts\ModuleContract;
+use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
+use CoreBank\Master\Modules\FeatureGate;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Pagination\CursorPaginator;
+use CoreBank\Master\Services\AuditService;
+use CoreBank\Master\Services\MenuPermissionService;
 use CoreBank\Master\Services\SensitiveDataService;
 use Illuminate\View\View;
 use Livewire\Component;
@@ -49,7 +53,41 @@ class ModuleTable extends Component
         $this->cursor = null;
         $this->priorCursors = [];
 
+        // Retrofit (Task 12): middleware route (module.feature/module.permission)
+        // hanya membungkus request HTTP PERTAMA yang merender halaman. Interaksi
+        // Livewire berikutnya (nextPage/previousPage, nanti form/filter/aksi) lewat
+        // endpoint internal Livewire, BUKAN lewat route yang dibungkus middleware
+        // itu — kalau ModuleTable tidak memeriksa ulang sendiri di sini, fitur
+        // nonaktif/role tanpa izin tetap bisa terus memuat data lewat komponen yang
+        // sudah ter-mount di browser.
+        $this->ensureAccessible();
+
         $this->loadPage($this->cursor);
+    }
+
+    private function ensureAccessible(): void
+    {
+        if (! app(Registry::class)->isAccessible($this->moduleKey, app(FeatureGate::class))) {
+            $this->denyAccess('feature_inactive');
+        }
+
+        if (! app(MenuPermissionService::class)->canAccess($this->bankCode, $this->role, $this->moduleKey)) {
+            $this->denyAccess('permission_denied');
+        }
+    }
+
+    private function denyAccess(string $reason): void
+    {
+        app(AuditService::class)->record(
+            'access_denied',
+            'module',
+            $this->moduleKey,
+            [],
+            ['reason' => $reason, 'bank_code' => $this->bankCode, 'role' => $this->role],
+            auth()->id() !== null ? (string) auth()->id() : null,
+        );
+
+        throw ModuleAccessDeniedException::forReason($this->moduleKey, $reason);
     }
 
     public function nextPage(): void

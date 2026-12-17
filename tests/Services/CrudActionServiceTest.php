@@ -5,14 +5,44 @@ namespace CoreBank\Master\Tests\Services;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
+use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Modules\Exceptions\ModuleValidationException;
 use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\CrudActionService;
 use CoreBank\Master\Tests\TestCase;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 class CrudActionServiceTest extends TestCase
 {
+    /**
+     * Retrofit (Task 12): sejak create()/update()/delete() memeriksa feature
+     * gate + permission, SEMUA test lama di file ini (yang selalu pakai
+     * bankCode=demo, role=admin) butuh baris ini ada supaya tetap lolos
+     * seperti sebelumnya — kecuali test yang SENGAJA menguji skenario ditolak.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'merchant',
+            'active' => true,
+            'activated_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'demo',
+            'role' => 'admin',
+            'module_key' => 'merchant',
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
     public function test_create_persists_a_new_row(): void
     {
         $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M001', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
@@ -101,5 +131,52 @@ class CrudActionServiceTest extends TestCase
         } finally {
             $this->assertDatabaseMissing('merchants', ['name' => 'Toko Baru']);
         }
+    }
+
+    /**
+     * Retrofit (Task 12): defense in depth — CrudActionService sendiri menolak
+     * pemanggil tanpa akses, terlepas dari middleware/ModuleTable sama sekali.
+     */
+    public function test_create_throws_when_feature_inactive_even_called_directly(): void
+    {
+        DB::table('tenant_feature_flags')->where('module_key', 'merchant')->delete();
+
+        $this->expectException(ModuleAccessDeniedException::class);
+        (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M910', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
+    }
+
+    public function test_create_throws_when_role_lacks_permission_even_called_directly(): void
+    {
+        // Feature aktif (dari setUp()), tapi role 'teller' tidak punya baris
+        // menu_permissions apa pun (hanya 'admin' yang di-seed di setUp()).
+        $this->expectException(ModuleAccessDeniedException::class);
+        (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M911', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'teller');
+    }
+
+    public function test_direct_call_denial_is_audited(): void
+    {
+        DB::table('tenant_feature_flags')->where('module_key', 'merchant')->delete();
+
+        try {
+            (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M912', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
+        } catch (ModuleAccessDeniedException) {
+        }
+
+        $row = DB::table('audit_logs')->where('action', 'access_denied')->first();
+        $this->assertNotNull($row);
+        $after = json_decode($row->after, true);
+        $this->assertSame('feature_inactive', $after['reason']);
+
+        $this->assertDatabaseMissing('merchants', ['name' => 'Toko Baru']);
+    }
+
+    public function test_create_still_succeeds_when_both_checks_pass(): void
+    {
+        // Feature aktif + permission diizinkan sudah di-seed di setUp() secara
+        // default untuk bankCode=demo/role=admin — regression check, persis
+        // test_create_persists_a_new_row dari Task 6.
+        $model = (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M913', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
+
+        $this->assertSame('Toko Baru', $model->name);
     }
 }

@@ -71,6 +71,6 @@ abstract class TestCase extends Orchestra
     protected function defineRoutes($router): void
     {
         $router->get('/modules/merchant', fn () => response('OK'))
-            ->middleware(['web', 'module.feature:merchant']);
+            ->middleware(['web', 'module.feature:merchant', 'module.permission:merchant']);
     }
 }

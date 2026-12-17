@@ -4,7 +4,10 @@ namespace CoreBank\Master\Services;
 
 use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
+use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Modules\Exceptions\ModuleValidationException;
+use CoreBank\Master\Modules\FeatureGate;
+use CoreBank\Master\Modules\Registry;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -14,6 +17,7 @@ class CrudActionService
 {
     public function create(ModuleContract $module, array $attributes, string $bankCode, string $role): Model
     {
+        $this->ensureAccessible($module, $bankCode, $role);
         $this->ensureActionEnabled($module, 'create');
 
         $safe = $this->validatedAttributes($module, $attributes);
@@ -34,6 +38,7 @@ class CrudActionService
 
     public function update(ModuleContract $module, int|string $id, array $attributes, string $bankCode, string $role): Model
     {
+        $this->ensureAccessible($module, $bankCode, $role);
         $this->ensureActionEnabled($module, 'update');
 
         $safe = $this->validatedAttributes($module, $attributes, partial: true);
@@ -50,6 +55,7 @@ class CrudActionService
 
     public function delete(ModuleContract $module, int|string $id, string $bankCode, string $role): void
     {
+        $this->ensureAccessible($module, $bankCode, $role);
         $this->ensureActionEnabled($module, 'delete');
 
         $model = $module->baseQuery()->findOrFail($id);
@@ -64,6 +70,39 @@ class CrudActionService
         if (! ($module->actions()[$action] ?? false)) {
             throw ActionNotEnabledException::forAction($action, $module->key());
         }
+    }
+
+    /**
+     * Retrofit (Task 12): defense in depth — middleware (Task 9/12) dan
+     * ModuleTable::mount() (Task 12) menolak akses SEBELUM request sampai ke
+     * sini, tapi itu benar hanya untuk jalur UI yang ada sekarang. Dipanggil
+     * SEBELUM ensureActionEnabled() supaya pemanggil lain (command artisan,
+     * queued job, komponen Livewire lain, endpoint baru) tidak bisa menulis
+     * data lewat service ini begitu saja tanpa melewati pengecekan yang sama.
+     */
+    private function ensureAccessible(ModuleContract $module, string $bankCode, string $role): void
+    {
+        if (! app(Registry::class)->isAccessible($module->key(), app(FeatureGate::class))) {
+            $this->denyAccess($module, $bankCode, $role, 'feature_inactive');
+        }
+
+        if (! app(MenuPermissionService::class)->canAccess($bankCode, $role, $module->key())) {
+            $this->denyAccess($module, $bankCode, $role, 'permission_denied');
+        }
+    }
+
+    private function denyAccess(ModuleContract $module, string $bankCode, string $role, string $reason): void
+    {
+        app(AuditService::class)->record(
+            'access_denied',
+            'module',
+            $module->key(),
+            [],
+            ['reason' => $reason, 'bank_code' => $bankCode, 'role' => $role],
+            auth()->id() !== null ? (string) auth()->id() : null,
+        );
+
+        throw ModuleAccessDeniedException::forReason($module->key(), $reason);
     }
 
     /**

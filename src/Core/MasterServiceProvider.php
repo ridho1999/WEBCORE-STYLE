@@ -3,6 +3,7 @@
 namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
+use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\TrustProxies;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
@@ -46,6 +47,7 @@ class MasterServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
 
         $this->app['router']->aliasMiddleware('module.feature', CheckModuleFeatureGate::class);
+        $this->app['router']->aliasMiddleware('module.permission', CheckModulePermission::class);
 
         // Retrofit (Task 10): jejak login/logout/gagal login ditulis lewat closure
         // event bawaan Laravel langsung ke AuditService — satu tabel audit_logs yang

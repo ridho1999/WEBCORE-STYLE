@@ -4,6 +4,11 @@ namespace CoreBank\Master\Modules;
 
 use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Exceptions\ModuleNotFoundException;
+use CoreBank\Master\Modules\Support\ColumnOverrideResolver;
+use CoreBank\Master\Modules\Support\FullOverrideResolver;
+use CoreBank\Master\Modules\Support\OverrideLocator;
+use CoreBank\Master\Modules\Support\QueryOverrideResolver;
+use CoreBank\Master\Modules\Support\ResolvedModule;
 
 class Registry
 {
@@ -31,5 +36,30 @@ class Registry
         $class = $this->modules[$key];
 
         return new $class();
+    }
+
+    public function resolve(string $key, OverrideLocator $overrides): ModuleContract
+    {
+        $fullOverrideClass = $overrides->fullOverrideClassFor($key);
+
+        if ($fullOverrideClass !== null) {
+            return (new FullOverrideResolver())->resolve($key, $fullOverrideClass);
+        }
+
+        $base = $this->resolveBase($key);
+
+        $columns = (new ColumnOverrideResolver())->resolve($base->columns(), $overrides->columnOverridesFor($key));
+        $query = (new QueryOverrideResolver())->resolve($base->baseQuery(), $overrides->queryOverrideFor($key));
+
+        return new ResolvedModule(
+            $key,
+            $columns,
+            $query,
+            $base->slots(),
+            $base->formFields(),
+            $base->filters(),
+            $base->actions(),
+            $base->customActions(),
+        );
     }
 }

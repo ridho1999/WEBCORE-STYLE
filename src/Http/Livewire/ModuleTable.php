@@ -3,6 +3,7 @@
 namespace CoreBank\Master\Http\Livewire;
 
 use CoreBank\Master\Modules\Registry;
+use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Pagination\CursorPaginator;
 use Illuminate\View\View;
 use Livewire\Component;
@@ -81,7 +82,11 @@ class ModuleTable extends Component
 
     protected function loadPage(?int $cursor): void
     {
-        $module = app(Registry::class)->resolveBase($this->moduleKey);
+        // Retrofit kritis (Task 8): resolveBase() diganti resolve() supaya file
+        // override bank (penuh/kolom/query) di overrides/{modules,columns,queries}/
+        // benar-benar dibaca dan berefek di jalur nyata ini — sebelumnya file
+        // override tidak pernah dibaca sama sekali lewat ModuleTable.
+        $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
         $page = app(CursorPaginator::class)->paginate($module->baseQuery(), $cursor, 25);
 
         $this->rows = array_map(
@@ -93,7 +98,10 @@ class ModuleTable extends Component
 
     public function render(): View
     {
-        $module = app(Registry::class)->resolveBase($this->moduleKey);
+        // Sama seperti loadPage(): resolve() dipakai (bukan resolveBase()) supaya
+        // kolom yang ditampilkan konsisten dengan override yang sama yang dipakai
+        // untuk memuat baris di atas.
+        $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
 
         return view('master::livewire.module-table', [
             'columns' => $module->columns(),

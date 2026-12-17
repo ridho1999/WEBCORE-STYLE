@@ -79,4 +79,24 @@ class ModuleTableTest extends TestCase
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
         $this->assertStringContainsString('&lt;script&gt;', $html);
     }
+
+    /**
+     * Retrofit kritis (Task 8): bukti bahwa override bank sekarang benar-benar
+     * berefek lewat ModuleTable, bukan cuma lolos saat resolver diuji manual.
+     * Jika ModuleTable::loadPage() masih memakai Registry::resolveBase() (jalur
+     * lama, Task 4-7), test ini GAGAL (count === 2, bukan 1) karena file
+     * overrides/queries/merchant.php tidak pernah dibaca sama sekali.
+     */
+    public function test_mount_reflects_query_override_end_to_end(): void
+    {
+        config(['master.bank_config_path' => __DIR__.'/../../Fixtures/bank.config.query-override.php']);
+
+        DB::table('merchants')->insert([
+            ['mid' => 'M001', 'name' => 'Toko Aktif', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()],
+            ['mid' => 'M002', 'name' => 'Toko Nonaktif', 'status' => 'inactive', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->assertSet('rows', fn ($rows) => count($rows) === 1);
+    }
 }

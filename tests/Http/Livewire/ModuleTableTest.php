@@ -6,6 +6,7 @@ use CoreBank\Master\Http\Livewire\ModuleTable;
 use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\View\ViewException;
 use Livewire\Livewire;
 
 class ModuleTableTest extends TestCase
@@ -157,21 +158,39 @@ class ModuleTableTest extends TestCase
      * pertama — interaksi Livewire berikutnya lewat endpoint internal yang
      * tidak dilindungi middleware itu, jadi ModuleTable harus memeriksa ulang
      * sendiri di mount().
+     *
+     * Catatan (ditemukan dari hasil test real di Herd): Livewire::test()
+     * me-render komponen lewat pipeline View/Blade untuk render awal, dan
+     * Illuminate\View\View membungkus SEMUA exception yang terlempar selama
+     * rendering (termasuk yang terjadi di mount(), dipanggil sebagai
+     * lifecycle hook sebelum render) menjadi Illuminate\View\ViewException.
+     * ModuleAccessDeniedException yang sebenarnya tetap ada sebagai
+     * getPrevious() dari ViewException itu — diperiksa di bawah supaya
+     * jenis exception asli tetap terbukti benar, bukan cuma "exception apa
+     * saja yang terlempar".
      */
     public function test_mount_denies_when_feature_inactive_even_though_component_can_be_mounted(): void
     {
         DB::table('tenant_feature_flags')->where('module_key', 'merchant')->delete();
 
-        $this->expectException(ModuleAccessDeniedException::class);
-        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+        try {
+            Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+            $this->fail('Expected ModuleAccessDeniedException (wrapped in ViewException) to be thrown.');
+        } catch (ViewException $e) {
+            $this->assertInstanceOf(ModuleAccessDeniedException::class, $e->getPrevious());
+        }
     }
 
     public function test_mount_denies_when_role_lacks_permission(): void
     {
         // Feature aktif (dari setUp()), tapi role 'teller' tidak punya baris
         // menu_permissions apa pun (hanya 'admin' yang di-seed di setUp()).
-        $this->expectException(ModuleAccessDeniedException::class);
-        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'teller']);
+        try {
+            Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'teller']);
+            $this->fail('Expected ModuleAccessDeniedException (wrapped in ViewException) to be thrown.');
+        } catch (ViewException $e) {
+            $this->assertInstanceOf(ModuleAccessDeniedException::class, $e->getPrevious());
+        }
     }
 
     public function test_mount_allows_when_both_checks_pass(): void
@@ -188,7 +207,9 @@ class ModuleTableTest extends TestCase
 
         try {
             Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
-        } catch (ModuleAccessDeniedException) {
+        } catch (ViewException) {
+            // Audit write (lihat denyAccess()) sudah terjadi SEBELUM exception
+            // dilempar, terlepas dari ViewException membungkusnya atau tidak.
         }
 
         $row = DB::table('audit_logs')->where('action', 'access_denied')->first();
@@ -201,7 +222,7 @@ class ModuleTableTest extends TestCase
     {
         try {
             Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'teller']);
-        } catch (ModuleAccessDeniedException) {
+        } catch (ViewException) {
         }
 
         $row = DB::table('audit_logs')->where('action', 'access_denied')->first();

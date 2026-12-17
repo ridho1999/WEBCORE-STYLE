@@ -6,8 +6,10 @@ use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
 use CoreBank\Master\Modules\Exceptions\ModuleValidationException;
+use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\CrudActionService;
 use CoreBank\Master\Tests\TestCase;
+use RuntimeException;
 
 class CrudActionServiceTest extends TestCase
 {
@@ -74,5 +76,30 @@ class CrudActionServiceTest extends TestCase
     {
         $this->expectException(ModuleValidationException::class);
         (new CrudActionService())->create(new MerchantModule(), ['status' => 'active'], 'demo', 'admin');
+    }
+
+    /**
+     * Retrofit (Task 10): save() memicu Auditable yang menulis audit_logs DI
+     * DALAM transaction yang sama (lihat retrofit di CrudActionService). Kalau
+     * penulisan audit gagal, seluruh operasi — termasuk baris data bisnisnya —
+     * harus ikut rollback, bukan best-effort.
+     */
+    public function test_create_rolls_back_entirely_when_audit_write_fails(): void
+    {
+        $this->app->bind(AuditService::class, fn () => new class extends AuditService
+        {
+            public function record(string $action, string $entityType, int|string $entityId, array $before, array $after, ?string $actor): void
+            {
+                throw new RuntimeException('audit sink down');
+            }
+        });
+
+        $this->expectException(RuntimeException::class);
+
+        try {
+            (new CrudActionService())->create(new MerchantModule(), ['mid' => 'M900', 'name' => 'Toko Baru', 'status' => 'active'], 'demo', 'admin');
+        } finally {
+            $this->assertDatabaseMissing('merchants', ['name' => 'Toko Baru']);
+        }
     }
 }

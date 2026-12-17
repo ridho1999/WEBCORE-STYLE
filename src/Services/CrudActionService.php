@@ -6,6 +6,7 @@ use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
 use CoreBank\Master\Modules\Exceptions\ModuleValidationException;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -19,7 +20,14 @@ class CrudActionService
 
         $model = $module->baseQuery()->getModel()->newInstance();
         $model->fill($safe);
-        $model->save();
+
+        // Retrofit (Task 10): save() memicu event Eloquent 'created', yang lewat
+        // trait Auditable menulis baris audit_logs DI DALAM transaction yang sama.
+        // Kalau penulisan audit gagal (disk penuh, dsb.), seluruh operasi —
+        // termasuk baris data bisnis ini — ikut rollback, bukan best-effort.
+        DB::transaction(function () use ($model) {
+            $model->save();
+        });
 
         return $model;
     }
@@ -32,7 +40,10 @@ class CrudActionService
 
         $model = $module->baseQuery()->findOrFail($id);
         $model->fill($safe);
-        $model->save();
+
+        DB::transaction(function () use ($model) {
+            $model->save();
+        });
 
         return $model;
     }
@@ -42,7 +53,10 @@ class CrudActionService
         $this->ensureActionEnabled($module, 'delete');
 
         $model = $module->baseQuery()->findOrFail($id);
-        $model->delete();
+
+        DB::transaction(function () use ($model) {
+            $model->delete();
+        });
     }
 
     private function ensureActionEnabled(ModuleContract $module, string $action): void

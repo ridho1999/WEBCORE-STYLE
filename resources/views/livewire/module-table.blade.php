@@ -11,7 +11,7 @@
             @foreach ($rows as $row)
                 <tr>
                     @foreach ($columns as $column)
-                        <td class="px-4 py-2 text-sm text-gray-800">{{ $row->{$column['key']} }}</td>
+                        <td class="px-4 py-2 text-sm text-gray-800">{{ $row[$column['key']] }}</td>
                     @endforeach
                 </tr>
             @endforeach

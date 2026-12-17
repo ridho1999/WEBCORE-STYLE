@@ -27,6 +27,11 @@ class Registry
         return isset($this->modules[$key]);
     }
 
+    public function isAccessible(string $key, FeatureGate $gate): bool
+    {
+        return $this->has($key) && $gate->isActive($key);
+    }
+
     public function resolveBase(string $key): ModuleContract
     {
         if (! $this->has($key)) {

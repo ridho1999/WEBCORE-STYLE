@@ -4,12 +4,19 @@ namespace CoreBank\Master\Tests;
 
 use CoreBank\Master\Core\MasterServiceProvider;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Schema;
 use Livewire\LivewireServiceProvider;
 use Orchestra\Testbench\TestCase as Orchestra;
 
 abstract class TestCase extends Orchestra
 {
+    // Retrofit (Task 9): sebelum ini, database/migrations/ (Task 4, Task 9) tidak
+    // pernah benar-benar dieksekusi oleh Testbench — hanya file di disk. RefreshDatabase
+    // menjalankan migration yang terdaftar lewat loadMigrationsFrom() (MasterServiceProvider)
+    // di setiap test, selain Schema inline di defineDatabaseMigrations() di bawah.
+    use RefreshDatabase;
+
     protected function getPackageProviders($app): array
     {
         return [
@@ -54,5 +61,16 @@ abstract class TestCase extends Orchestra
             $table->timestamps();
             $table->softDeletes();
         });
+    }
+
+    // Retrofit (Task 9): route TEST-ONLY — package master SENGAJA tidak mendaftarkan
+    // route produksi untuk /modules/{key} (wiring Livewire penuh ke routing ditunda ke
+    // plan berikutnya), tapi test middleware butuh route HTTP nyata untuk membuktikan
+    // middleware-nya benar-benar jalan di konteks request. Task 12 menambah middleware
+    // module.permission:merchant ke route test yang sama ini.
+    protected function defineRoutes($router): void
+    {
+        $router->get('/modules/merchant', fn () => response('OK'))
+            ->middleware(['web', 'module.feature:merchant']);
     }
 }

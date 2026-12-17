@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Core;
 
+use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -32,5 +33,12 @@ class MasterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Retrofit (Task 9): sebelum ini TIDAK ADA tempat manapun yang mendaftarkan
+        // database/migrations/ ke Laravel/Testbench — migration yang sudah dibuat
+        // (Task 4, task ini) hanya file di disk, tidak pernah benar-benar dieksekusi.
+        $this->loadMigrationsFrom(__DIR__.'/../../database/migrations');
+
+        $this->app['router']->aliasMiddleware('module.feature', CheckModuleFeatureGate::class);
     }
 }

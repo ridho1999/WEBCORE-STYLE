@@ -1,0 +1,82 @@
+<?php
+
+namespace CoreBank\Master\Tests\Http\Livewire;
+
+use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Tests\TestCase;
+use Illuminate\Support\Facades\DB;
+use Livewire\Livewire;
+
+class ModuleTableTest extends TestCase
+{
+    private function seedMerchants(int $count): void
+    {
+        $rows = [];
+
+        for ($i = 1; $i <= $count; $i++) {
+            $rows[] = [
+                'mid' => sprintf('M%03d', $i),
+                'name' => "Toko {$i}",
+                'status' => 'active',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+        }
+
+        DB::table('merchants')->insert($rows);
+    }
+
+    public function test_mounts_with_first_page_of_rows(): void
+    {
+        $this->seedMerchants(30);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->assertSet('rows', fn ($rows) => count($rows) === 25)
+            ->assertSet('hasMore', true);
+    }
+
+    public function test_next_page_replaces_rows_with_next_batch_instead_of_appending(): void
+    {
+        $this->seedMerchants(30);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('nextPage')
+            ->assertSet('rows', fn ($rows) => count($rows) === 5)
+            ->assertSet('hasMore', false);
+    }
+
+    public function test_previous_page_returns_to_prior_batch(): void
+    {
+        $this->seedMerchants(30);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('nextPage')
+            ->call('previousPage')
+            ->assertSet('rows', fn ($rows) => count($rows) === 25);
+    }
+
+    public function test_rendered_view_contains_no_html_form_element(): void
+    {
+        $this->seedMerchants(5);
+
+        $html = Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])->html();
+
+        $this->assertStringNotContainsString('<form', $html);
+    }
+
+    public function test_rendered_view_escapes_stored_xss_payload_in_row_data(): void
+    {
+        DB::table('merchants')->insert([
+            'mid' => 'M1',
+            'name' => '<script>alert(1)</script>',
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $html = Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])->html();
+
+        $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
+        $this->assertStringContainsString('&lt;script&gt;', $html);
+    }
+}

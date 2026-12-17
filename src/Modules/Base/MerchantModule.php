@@ -39,12 +39,40 @@ class MerchantModule implements ModuleContract
 
     public function formFields(): array
     {
-        return [];
+        return [
+            [
+                'key' => 'name',
+                'label' => 'Nama',
+                'type' => 'text',
+                'order' => 1,
+                'rules' => ['required', 'string', 'max:255'],
+            ],
+            [
+                'key' => 'status',
+                'label' => 'Status',
+                'type' => 'select',
+                'order' => 2,
+                'source' => ['active', 'inactive'],
+                'rules' => ['required', 'in:active,inactive'],
+            ],
+        ];
     }
 
     public function filters(): array
     {
-        return [];
+        return [
+            [
+                'key' => 'status',
+                'label' => 'Status',
+                'type' => 'select',
+                'source' => ['active', 'inactive'],
+            ],
+            [
+                'key' => 'created_at',
+                'label' => 'Dibuat',
+                'type' => 'date_range',
+            ],
+        ];
     }
 
     public function actions(): array

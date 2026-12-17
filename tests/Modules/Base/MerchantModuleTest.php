@@ -53,4 +53,20 @@ class MerchantModuleTest extends TestCase
             $module->actions()
         );
     }
+
+    public function test_declares_form_fields_and_filters(): void
+    {
+        $module = new MerchantModule();
+
+        $this->assertSame(['name', 'status'], array_column($module->formFields(), 'key'));
+        $this->assertSame(['status', 'created_at'], array_column($module->filters(), 'key'));
+    }
+
+    public function test_form_fields_declare_validation_rules(): void
+    {
+        $fields = array_column((new MerchantModule())->formFields(), 'rules', 'key');
+
+        $this->assertSame(['required', 'string', 'max:255'], $fields['name']);
+        $this->assertSame(['required', 'in:active,inactive'], $fields['status']);
+    }
 }

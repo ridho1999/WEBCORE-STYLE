@@ -2,12 +2,21 @@
 
 namespace CoreBank\Master\Tests\Http\Middleware;
 
+use CoreBank\Master\Services\SessionGuardService;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
 class CheckModulePermissionTest extends TestCase
 {
+    /**
+     * Retrofit (Task 16): EnforceSingleSession sekarang berjalan LEBIH DULU
+     * daripada module.feature/module.permission di route test ini (lihat
+     * MasterServiceProvider — dipasang di akhir grup 'web', route ini
+     * expand 'web' SEBELUM alias module.feature/module.permission). Tanpa
+     * claim() di sini, SEMUA request di file ini akan ter-419 duluan
+     * sebelum sempat diuji perilaku module.permission yang sebenarnya.
+     */
     private function actingAsRole(string $role, int|string $id = 1): void
     {
         $user = new class($id, $role) implements Authenticatable
@@ -48,6 +57,7 @@ class CheckModulePermissionTest extends TestCase
         };
 
         $this->actingAs($user);
+        app(SessionGuardService::class)->claim('demo', $id);
     }
 
     private function activateFeature(): void

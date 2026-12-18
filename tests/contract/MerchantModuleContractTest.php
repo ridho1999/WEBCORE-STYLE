@@ -12,6 +12,7 @@ use CoreBank\Master\Modules\Support\FullOverrideResolver;
 use CoreBank\Master\Services\CrudActionService;
 use CoreBank\Master\Services\CustomActionService;
 use CoreBank\Master\Services\ExportService;
+use CoreBank\Master\Services\SessionGuardService;
 use CoreBank\Master\Tests\Fixtures\ValidFullOverrideMerchantModule;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
@@ -93,6 +94,12 @@ class MerchantModuleContractTest extends ModuleContractTestCase
         };
 
         $this->actingAs($user);
+
+        // Retrofit (Task 16): EnforceSingleSession berjalan LEBIH DULU
+        // daripada module.feature/module.permission di route test ini —
+        // tanpa claim() di sini, request yang sudah login akan ter-419
+        // duluan sebelum sempat diuji perilaku feature/permission-nya.
+        app(SessionGuardService::class)->claim('demo', $id);
     }
 
     public function test_base_merchant_module_satisfies_contract(): void

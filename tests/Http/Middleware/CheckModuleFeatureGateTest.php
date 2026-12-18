@@ -2,12 +2,18 @@
 
 namespace CoreBank\Master\Tests\Http\Middleware;
 
+use CoreBank\Master\Services\SessionGuardService;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\DB;
 
 class CheckModuleFeatureGateTest extends TestCase
 {
+    /**
+     * Retrofit (Task 16): EnforceSingleSession berjalan LEBIH DULU daripada
+     * module.feature/module.permission di route test ini — tanpa claim() di
+     * sini, request yang sudah login akan ter-419 duluan.
+     */
     private function actingAsRole(string $role, int|string $id = 1): void
     {
         $user = new class($id, $role) implements Authenticatable
@@ -48,6 +54,7 @@ class CheckModuleFeatureGateTest extends TestCase
         };
 
         $this->actingAs($user);
+        app(SessionGuardService::class)->claim('demo', $id);
     }
 
     public function test_blocks_direct_url_when_feature_inactive(): void

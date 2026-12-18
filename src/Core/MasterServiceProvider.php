@@ -4,11 +4,13 @@ namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
+use CoreBank\Master\Http\Middleware\EnforceSingleSession;
 use CoreBank\Master\Http\Middleware\TrustProxies;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
+use CoreBank\Master\Services\SessionGuardService;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -61,6 +63,15 @@ class MasterServiceProvider extends ServiceProvider
                 ['ip' => request()->ip()],
                 (string) $event->user->getAuthIdentifier(),
             );
+
+            // Retrofit (Task 16): SATU baris efek samping baru di listener yang
+            // sama, tidak mengubah baris audit di atas — claim() menimpa token
+            // sesi aktif lain milik akun ini ("kick"), lalu menyimpan token baru
+            // ke sesi login ini sendiri supaya tetap valid.
+            $this->app->make(SessionGuardService::class)->claim(
+                $this->app->make(BankConfig::class)->code(),
+                $event->user->getAuthIdentifier(),
+            );
         });
 
         $this->app['events']->listen(Logout::class, function (Logout $event) {
@@ -95,5 +106,22 @@ class MasterServiceProvider extends ServiceProvider
         // Kernel-nya sendiri, cukup mengisi config master.trusted_proxies kalau
         // memang ada reverse proxy di depannya.
         $this->app[Kernel::class]->pushMiddleware(TrustProxies::class);
+
+        // Retrofit (Task 16) — RULING, menyimpang dari literal plan yang
+        // menyebut pushMiddleware() (pola sama dengan TrustProxies di atas):
+        // pushMiddleware() menambah ke STACK GLOBAL ($this->middleware di
+        // Illuminate\Foundation\Http\Kernel), yang dijalankan Pipeline di
+        // sendRequestThroughRouter() SEBELUM dispatchToRouter() — yaitu
+        // SEBELUM middleware route (termasuk grup 'web': StartSession dkk.)
+        // sama sekali belum jalan. EnforceSingleSession butuh
+        // $request->session() dan auth()->check() SUDAH siap pakai — kalau
+        // didaftarkan lewat pushMiddleware() seperti TrustProxies,
+        // $request->session() akan melempar RuntimeException("Session store
+        // not set on request") karena StartSession belum sempat jalan.
+        // appendMiddlewareToGroup('web', ...) menaruhnya di AKHIR grup 'web'
+        // (setelah StartSession dkk., tapi tetap otomatis berlaku di semua
+        // route yang memakai grup 'web' tanpa aplikasi bank perlu mengedit
+        // apa pun) — mekanisme yang benar untuk middleware yang butuh sesi.
+        $this->app[Kernel::class]->appendMiddlewareToGroup('web', EnforceSingleSession::class);
     }
 }

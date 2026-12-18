@@ -67,6 +67,13 @@ class AuthAuditTest extends TestCase
         $row = DB::table('audit_logs')->where('action', 'login')->first();
         $after = json_decode($row->after, true);
         $this->assertArrayHasKey('ip', $after);
+
+        // Retrofit (Task 16): listener Login yang sama sekarang juga
+        // memanggil SessionGuardService::claim() — bukan cuma menulis audit.
+        $this->assertDatabaseHas('active_sessions', [
+            'user_id' => 7,
+            'bank_code' => 'demo',
+        ]);
     }
 
     public function test_logout_is_recorded(): void

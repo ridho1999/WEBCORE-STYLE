@@ -4,6 +4,7 @@ namespace CoreBank\Master\Modules\Base;
 
 use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Contracts\ModuleContract;
+use CoreBank\Master\Services\CrudActionService;
 use Illuminate\Database\Eloquent\Builder;
 
 class MerchantModule implements ModuleContract
@@ -95,6 +96,19 @@ class MerchantModule implements ModuleContract
 
     public function customActions(): array
     {
-        return [];
+        return [
+            'reset_status' => [
+                'label' => 'Reset Status',
+                'permission' => 'merchant.reset_status',
+                // Handler memanggil CrudActionService::update() (Task 6), BUKAN
+                // menulis langsung ke model — supaya CrudActionService tetap jadi
+                // satu-satunya jalur tulis yang sah, termasuk untuk aksi custom.
+                // $this di sini merujuk ke instance MerchantModule (closure
+                // dideklarasikan di dalam method instance, bukan static).
+                'handler' => function (int|string $id, string $bankCode, string $role): void {
+                    app(CrudActionService::class)->update($this, $id, ['status' => 'inactive'], $bankCode, $role);
+                },
+            ],
+        ];
     }
 }

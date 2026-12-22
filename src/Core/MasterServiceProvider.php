@@ -3,6 +3,7 @@
 namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Console\Commands\BackupDatabase;
+use CoreBank\Master\Console\Commands\BackupRestore;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Console\Commands\SetFeatureFlag;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
@@ -46,7 +47,7 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class, BackupRestore::class]);
 
         $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
 
@@ -80,6 +81,10 @@ class MasterServiceProvider extends ServiceProvider
 
         if (config('master.backup.mysqldump_path') === null) {
             config(['master.backup.mysqldump_path' => 'mysqldump']);
+        }
+
+        if (config('master.backup.mysql_path') === null) {
+            config(['master.backup.mysql_path' => 'mysql']);
         }
 
         if (config('master.backup.retention_days') === null) {

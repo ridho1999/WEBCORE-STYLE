@@ -41,6 +41,43 @@ Dan dua key berikut di `.env` aplikasi host:
   (repo `portal-provisioning`, sibling repo project ini). Token hanya ditampilkan
   sekali saat digenerate — salin segera ke `.env` ini.
 
+## Backup & restore database (WAJIB)
+
+Package ini mendaftarkan sendiri scheduled task `master:backup-database` ke
+Laravel Scheduler milik aplikasi host (lihat `MasterServiceProvider::boot()`),
+jalan **harian** (`->daily()`) — sama seperti `master:report-status`, task ini
+juga butuh baris cron `php artisan schedule:run` di atas untuk benar-benar
+dipicu.
+
+`master:backup-database` men-dump koneksi `database.connections.tenant` lewat
+`mysqldump`, menyimpannya sebagai file gzip (`{kode_bank}-{timestamp}.sql.gz`)
+di `master.backup.path`, lalu menyapu file lama sesuai `master.backup.retention_days`
+(file yang baru saja ditulis tidak pernah ikut tersapu, berapa pun nilai
+`retention_days`-nya). Config yang tersedia (semua punya default, isi ulang di
+`config/master.php` aplikasi host untuk override):
+
+- `master.backup.path` — direktori penyimpanan file backup. Default:
+  `storage_path('app/backups')`.
+- `master.backup.mysqldump_path` — path/binary `mysqldump`. Default: `mysqldump`.
+- `master.backup.mysql_path` — path/binary client `mysql` (dipakai `master:backup-restore`
+  di bawah). Default: `mysql`.
+- `master.backup.retention_days` — umur maksimum (hari) file backup sebelum
+  dihapus. Default: `30`. Nilai `0`/negatif selalu dibulatkan ke minimum `1`.
+
+`master:backup-restore {file}` me-restore salah satu file `.sql.gz` di atas ke
+koneksi `database.connections.tenant`:
+
+```
+php artisan master:backup-restore demo-2026_12_23_120000.sql.gz
+```
+
+`{file}` **harus** berupa nama file di dalam `master.backup.path` — command
+ini me-resolve path aslinya (`realpath()`) dan menolak (exit code `1`) nama
+file apa pun yang keluar dari direktori tersebut (mis. `../../etc/passwd`)
+atau yang tidak ada. Command ini **sengaja tidak dijadwalkan** di Scheduler —
+restore bersifat destruktif (menimpa data tenant saat ini) dan hanya boleh
+dipicu manual oleh operator.
+
 ## Crash reporting — wiring Sentry (opsional)
 
 Package ini menyediakan `CoreBank\Master\Support\CrashReporter\CrashReporterContract`

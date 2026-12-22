@@ -13,6 +13,8 @@ use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\SessionGuardService;
+use CoreBank\Master\Support\CrashReporter\CrashReporterContract;
+use CoreBank\Master\Support\CrashReporter\LogCrashReporter;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -42,11 +44,26 @@ class MasterServiceProvider extends ServiceProvider
         );
 
         $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class]);
+
+        $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Standalone extension point (belum dikonsumsi task manapun di plan ini):
+        // hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
+        // channel itu sendiri di config/logging.php miliknya — supaya
+        // Log::channel('crash') di LogCrashReporter selalu bisa resolve tanpa
+        // package ini pernah menimpa konfigurasi logging host yang sudah ada.
+        if (config('logging.channels.crash') === null) {
+            config(['logging.channels.crash' => [
+                'driver' => 'single',
+                'path' => storage_path('logs/crash.log'),
+                'level' => 'error',
+            ]]);
+        }
 
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu
         // mengedit routes/console.php atau mendaftarkan scheduled task-nya

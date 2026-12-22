@@ -3,6 +3,7 @@
 namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
+use CoreBank\Master\Console\Commands\SetFeatureFlag;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
@@ -40,7 +41,7 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class]);
     }
 
     public function boot(): void

@@ -1,0 +1,58 @@
+<?php
+
+namespace CoreBank\Master\Console\Commands;
+
+use CoreBank\Master\Core\BankConfig;
+use Composer\InstalledVersions;
+use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+
+class ReportFeatureStatus extends Command
+{
+    protected $signature = 'master:report-status';
+
+    protected $description = 'Report this bank\'s active MASTER modules to the Portal';
+
+    public function handle(): int
+    {
+        $baseUrl = config('services.portal.base_url');
+        $token = config('services.portal.token');
+
+        if (empty($baseUrl) || empty($token)) {
+            Log::warning('Skipping feature status report: Portal integration is not configured.');
+
+            return self::SUCCESS;
+        }
+
+        // Sengaja menangkap SEMUA Throwable, bukan hanya error HTTP: command ini
+        // berjalan di Scheduler bersama task terjadwal lain milik bank, jadi
+        // exception apa pun di sini (jaringan, Portal mati, token salah, atau
+        // BankConfig/Composer yang gagal) tidak boleh menjatuhkan task lain.
+        try {
+            $features = DB::table('tenant_feature_flags')
+                ->pluck('active', 'module_key')
+                ->map(fn ($active) => (bool) $active)
+                ->all();
+
+            $response = Http::withToken($token)
+                ->timeout(10)
+                ->post(
+                    rtrim($baseUrl, '/').'/api/banks/'.app(BankConfig::class)->code().'/feature-status',
+                    [
+                        'master_version' => InstalledVersions::getPrettyVersion('core-bank/master'),
+                        'features' => $features,
+                    ],
+                );
+
+            if ($response->failed()) {
+                Log::warning('Failed to report feature status to Portal.', ['status' => $response->status()]);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Failed to report feature status to Portal.', ['error' => $e->getMessage()]);
+        }
+
+        return self::SUCCESS;
+    }
+}

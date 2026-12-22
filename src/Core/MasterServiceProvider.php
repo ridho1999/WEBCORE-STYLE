@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Core;
 
+use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
@@ -14,6 +15,7 @@ use CoreBank\Master\Services\SessionGuardService;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
 
@@ -37,11 +39,22 @@ class MasterServiceProvider extends ServiceProvider
             OverrideLocator::class,
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
+
+        $this->commands([ReportFeatureStatus::class]);
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu
+        // mengedit Kernel-nya, cukup install package. booted() dipakai supaya
+        // Schedule sudah lengkap dibangun sebelum event ditambahkan.
+        $this->app->booted(function () {
+            $this->app->make(Schedule::class)
+                ->command(ReportFeatureStatus::class)
+                ->everyFifteenMinutes();
+        });
 
         // Retrofit (Task 9): sebelum ini TIDAK ADA tempat manapun yang mendaftarkan
         // database/migrations/ ke Laravel/Testbench — migration yang sudah dibuat

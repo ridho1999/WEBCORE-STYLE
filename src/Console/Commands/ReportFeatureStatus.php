@@ -22,6 +22,7 @@ class ReportFeatureStatus extends Command
 
         if (empty($baseUrl) || empty($token)) {
             Log::warning('Skipping feature status report: Portal integration is not configured.');
+            $this->warn('Portal integration is not configured; skipping status report. See logs.');
 
             return self::SUCCESS;
         }
@@ -48,9 +49,13 @@ class ReportFeatureStatus extends Command
 
             if ($response->failed()) {
                 Log::warning('Failed to report feature status to Portal.', ['status' => $response->status()]);
+                $this->warn('Could not reach Portal; see logs.');
+            } else {
+                $this->info('Status reported to Portal.');
             }
         } catch (\Throwable $e) {
             Log::warning('Failed to report feature status to Portal.', ['error' => $e->getMessage()]);
+            $this->warn('Could not reach Portal; see logs.');
         }
 
         return self::SUCCESS;

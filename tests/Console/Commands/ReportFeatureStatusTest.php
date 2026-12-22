@@ -47,6 +47,15 @@ class ReportFeatureStatusTest extends TestCase
         $this->artisan('master:report-status')->assertExitCode(0);
     }
 
+    public function test_logs_warning_and_returns_success_when_portal_responds_with_failure_status(): void
+    {
+        config(['services.portal.base_url' => 'https://portal.test', 'services.portal.token' => 'test-token']);
+        Http::fake(['*' => Http::response(['error' => 'unauthorized'], 401)]);
+        Log::shouldReceive('warning')->once();
+
+        $this->artisan('master:report-status')->assertExitCode(0);
+    }
+
     public function test_registers_itself_on_the_scheduler_every_fifteen_minutes(): void
     {
         $events = $this->app->make(Schedule::class)->events();

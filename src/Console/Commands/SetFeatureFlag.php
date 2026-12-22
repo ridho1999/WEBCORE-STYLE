@@ -17,12 +17,33 @@ class SetFeatureFlag extends Command
         $module = $this->argument('module');
 
         if (! array_key_exists($module, ModuleCatalog::registered())) {
-            $this->error("Unknown module key [{$module}].\n");
+            $this->error('Unknown module key ['.$module.']. Valid keys: '.implode(', ', array_keys(ModuleCatalog::registered())));
 
             return self::FAILURE;
         }
 
-        $active = filter_var($this->option('active'), FILTER_VALIDATE_BOOLEAN);
+        $rawActive = $this->option('active');
+
+        // filter_var(..., FILTER_NULL_ON_FAILURE) alone does not catch a missing
+        // or empty value: PHP maps both null and '' to `false`, not to a parse
+        // failure, so a bare --active or --active= would otherwise silently
+        // deactivate the module. Reject them explicitly before even consulting
+        // filter_var, which only needs to catch genuinely malformed strings
+        // (e.g. a typo like --active=ture).
+        if ($rawActive === null || $rawActive === '') {
+            $this->error('Missing value for --active. Use --active=1 or --active=0.');
+
+            return self::FAILURE;
+        }
+
+        $active = filter_var($rawActive, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+        if ($active === null) {
+            $this->error("Invalid --active value [{$rawActive}]. Use --active=1 or --active=0.");
+
+            return self::FAILURE;
+        }
+
         $now = now();
 
         // Check-then-write, sengaja bukan updateOrInsert: activated_at hanya diisi
@@ -46,6 +67,8 @@ class SetFeatureFlag extends Command
                 'updated_at' => $now,
             ]);
         }
+
+        $this->info("Module [{$module}] is now ".($active ? 'ACTIVE' : 'INACTIVE').'.');
 
         $this->call('master:report-status');
 

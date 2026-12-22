@@ -49,12 +49,18 @@ class MasterServiceProvider extends ServiceProvider
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
 
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu
-        // mengedit Kernel-nya, cukup install package. booted() dipakai supaya
-        // Schedule sudah lengkap dibangun sebelum event ditambahkan.
+        // mengedit routes/console.php atau mendaftarkan scheduled task-nya
+        // sendiri, cukup install package (Laravel 11+ tidak lagi punya console
+        // Kernel; scheduler dibangun lewat Schedule facade/container binding).
+        // booted() dipakai supaya Schedule sudah lengkap dibangun sebelum event
+        // ditambahkan. Dibatasi ke runningInConsole() supaya request web biasa
+        // tidak ikut membangun objek Schedule ini pada setiap request.
         $this->app->booted(function () {
-            $this->app->make(Schedule::class)
-                ->command(ReportFeatureStatus::class)
-                ->everyFifteenMinutes();
+            if ($this->app->runningInConsole()) {
+                $this->app->make(Schedule::class)
+                    ->command(ReportFeatureStatus::class)
+                    ->everyFifteenMinutes();
+            }
         });
 
         // Retrofit (Task 9): sebelum ini TIDAK ADA tempat manapun yang mendaftarkan

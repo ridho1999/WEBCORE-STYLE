@@ -75,6 +75,19 @@ class BackupDatabaseTest extends TestCase
         $this->assertCount(0, glob(config('master.backup.path').'/*.sql.gz') ?: []);
     }
 
+    public function test_fails_and_leaves_no_file_when_the_dump_process_exits_zero_but_output_is_empty(): void
+    {
+        // The plan's named #1 risk: mysqldump exits 0 (e.g. killed mid-write,
+        // or wrong credentials producing nothing) but wrote no real dump.
+        // This must be caught even though successful() is true.
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(0, ''));
+
+        $this->artisan('master:backup-database')->assertExitCode(1);
+
+        $this->assertCount(0, glob(config('master.backup.path').'/*.sql.gz') ?: []);
+    }
+
     public function test_deletes_backup_files_older_than_the_configured_retention_but_keeps_the_new_one(): void
     {
         $dir = sys_get_temp_dir().'/backup-test-'.uniqid();

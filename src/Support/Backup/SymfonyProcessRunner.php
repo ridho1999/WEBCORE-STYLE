@@ -20,6 +20,6 @@ class SymfonyProcessRunner implements ProcessRunnerContract
 
         $process->run();
 
-        return new ProcessRunResult((int) $process->getExitCode(), $process->getOutput());
+        return new ProcessRunResult((int) $process->getExitCode(), $process->getOutput(), $process->getErrorOutput());
     }
 }

@@ -5,6 +5,7 @@ namespace CoreBank\Master\Tests\Console\Commands;
 use CoreBank\Master\Support\Backup\ProcessRunnerContract;
 use CoreBank\Master\Support\Backup\ProcessRunResult;
 use CoreBank\Master\Tests\TestCase;
+use Illuminate\Support\Facades\Log;
 
 class BackupDatabaseTest extends TestCase
 {
@@ -28,12 +29,15 @@ class BackupDatabaseTest extends TestCase
 
             public array $lastEnv = [];
 
+            public array $calls = [];
+
             public function __construct(private readonly int $exitCode, private readonly string $output) {}
 
             public function run(array $command, array $env = []): ProcessRunResult
             {
                 $this->lastCommand = $command;
                 $this->lastEnv = $env;
+                $this->calls[] = ['command' => $command, 'env' => $env];
 
                 return new ProcessRunResult($this->exitCode, $this->output);
             }
@@ -119,5 +123,129 @@ class BackupDatabaseTest extends TestCase
         // A file written in the same second as the run must never be the one
         // retention deletes, however the configured value was mis-set.
         $this->assertFileExists($justWritten);
+    }
+
+    public function test_includes_single_transaction_and_quick_flags_for_a_consistent_non_locking_dump(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(0);
+
+        $this->assertContains('--single-transaction', $runner->lastCommand);
+        $this->assertContains('--quick', $runner->lastCommand);
+    }
+
+    public function test_includes_a_configured_tenant_port_in_the_mysqldump_command(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'port' => 3307,
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(0);
+
+        $this->assertContains('--port', $runner->lastCommand);
+        $this->assertContains('3307', $runner->lastCommand);
+    }
+
+    public function test_uses_a_configured_unix_socket_instead_of_host_and_port(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        config(['database.connections.tenant' => [
+            'unix_socket' => '/tmp/tenant-mysql.sock',
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(0);
+
+        $this->assertContains('--socket', $runner->lastCommand);
+        $this->assertContains('/tmp/tenant-mysql.sock', $runner->lastCommand);
+        $this->assertNotContains('--host', $runner->lastCommand);
+        $this->assertNotContains('--port', $runner->lastCommand);
+    }
+
+    public function test_fails_with_no_process_run_when_the_tenant_connection_is_not_configured(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        config(['database.connections.tenant' => null]);
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(1);
+
+        $this->assertSame([], $runner->calls);
+    }
+
+    public function test_fails_with_no_process_run_when_the_tenant_database_name_is_empty(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => '',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(1);
+
+        $this->assertSame([], $runner->calls);
+    }
+
+    public function test_fails_without_running_any_process_when_another_operation_already_holds_the_lock(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0700, true);
+
+        $lock = fopen($dir.'/.lock', 'c');
+        flock($lock, LOCK_EX);
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-database')->assertExitCode(1);
+
+        $this->assertSame([], $runner->calls);
+
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+
+    public function test_creates_the_backup_directory_and_dump_file_with_restrictive_permissions(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(0, 'dump-data'));
+
+        $this->artisan('master:backup-database')->assertExitCode(0);
+
+        $this->assertSame(0700, fileperms($dir) & 0777);
+
+        $files = glob($dir.'/*.sql.gz');
+        $this->assertCount(1, $files);
+        $this->assertSame(0600, fileperms($files[0]) & 0777);
+    }
+
+    public function test_logs_an_error_when_mysqldump_fails(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/backup-test-'.uniqid()]);
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(1, ''));
+        Log::shouldReceive('error')->once();
+
+        $this->artisan('master:backup-database')->assertExitCode(1);
     }
 }

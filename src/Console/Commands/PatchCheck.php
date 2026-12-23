@@ -2,7 +2,7 @@
 
 namespace CoreBank\Master\Console\Commands;
 
-use Composer\InstalledVersions;
+use CoreBank\Master\Support\Patch\InstalledMasterVersion;
 use CoreBank\Master\Support\Patch\PatchInspector;
 use Illuminate\Console\Command;
 
@@ -17,7 +17,7 @@ class PatchCheck extends Command
         $report = $inspector->inspect($this->argument('path'));
         $manifest = $report->manifest;
 
-        $installedVersion = ltrim(InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $installedVersion = InstalledMasterVersion::current();
 
         $this->line("From version: {$manifest->fromVersion}");
         $this->line("To version: {$manifest->toVersion}");

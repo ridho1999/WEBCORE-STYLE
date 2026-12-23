@@ -58,6 +58,65 @@ class PatchInspectorTest extends TestCase
         $this->assertTrue($report->safeToApply);
     }
 
+    public function test_inspect_falls_back_to_get_version_when_pretty_version_is_null(): void
+    {
+        // No package actually installed in this sandbox has pretty_version
+        // === null with a non-null version (checked via
+        // InstalledVersions::getAllRawData()): every genuinely-installed
+        // package carries a pretty_version, and the only entries missing one
+        // are "replaced" virtual packages, for which getVersion() is also
+        // null. So we force the exact condition the fallback guards against
+        // by reaching into Composer\InstalledVersions' private per-vendor-dir
+        // cache via reflection — the same data getInstalled() reads from —
+        // and restore it in finally so no other test observes the change.
+        $state = $this->forcePrettyVersionNullForCoreBankMaster();
+
+        try {
+            $this->assertNull(\Composer\InstalledVersions::getPrettyVersion('core-bank/master'));
+
+            $expectedFallback = ltrim(\Composer\InstalledVersions::getVersion('core-bank/master'), 'vV');
+            $zip = $this->makePatchZip(fromVersion: $expectedFallback, toVersion: '99.0.0');
+
+            $report = (new PatchInspector())->inspect($zip);
+
+            $this->assertTrue($report->versionMatches);
+            $this->assertTrue($report->safeToApply);
+        } finally {
+            $this->restoreInstalledVersionsCache($state);
+        }
+    }
+
+    /**
+     * @return array{0: \ReflectionProperty, 1: string, 2: array}
+     */
+    private function forcePrettyVersionNullForCoreBankMaster(): array
+    {
+        $property = new \ReflectionProperty(\Composer\InstalledVersions::class, 'installedByVendor');
+        $property->setAccessible(true);
+
+        // Populate the lazily-built per-vendor-dir cache before mutating it.
+        \Composer\InstalledVersions::getPrettyVersion('core-bank/master');
+
+        $cache = $property->getValue();
+        $vendorDir = array_key_first($cache);
+        $original = $cache[$vendorDir];
+
+        $forced = $original;
+        $forced['versions']['core-bank/master']['pretty_version'] = null;
+        $cache[$vendorDir] = $forced;
+        $property->setValue(null, $cache);
+
+        return [$property, $vendorDir, $original];
+    }
+
+    private function restoreInstalledVersionsCache(array $state): void
+    {
+        [$property, $vendorDir, $original] = $state;
+        $cache = $property->getValue();
+        $cache[$vendorDir] = $original;
+        $property->setValue(null, $cache);
+    }
+
     public function test_inspect_reports_version_mismatch(): void
     {
         $zip = $this->makePatchZip(fromVersion: '0.0.1-definitely-not-installed', toVersion: '99.0.0');

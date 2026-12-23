@@ -2,7 +2,6 @@
 
 namespace CoreBank\Master\Support\Patch;
 
-use Composer\InstalledVersions;
 use RuntimeException;
 use ZipArchive;
 
@@ -25,7 +24,7 @@ final class PatchInspector
 
             $manifest = PatchManifest::fromArray(json_decode($manifestJson, true));
 
-            $installedVersion = ltrim(InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+            $installedVersion = InstalledMasterVersion::current();
             $versionMatches = $installedVersion === $manifest->fromVersion;
 
             $driftWarnings = $this->driftWarnings($manifest);

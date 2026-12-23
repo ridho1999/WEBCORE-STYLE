@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Console\Commands;
 
+use CoreBank\Master\Console\Concerns\WritesUntrustedOutput;
 use CoreBank\Master\Support\Backup\DatabaseRestoreService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -9,6 +10,8 @@ use Throwable;
 
 class BackupRestore extends Command
 {
+    use WritesUntrustedOutput;
+
     protected $signature = 'master:backup-restore {file}';
 
     protected $description = 'Restore the tenant database from a gzipped backup file in the configured backup directory';
@@ -31,14 +34,18 @@ class BackupRestore extends Command
             }
 
             try {
-                $service->restore($this->argument('file'));
+                $result = $service->restore($this->argument('file'));
 
-                $this->info('Database restored from '.$this->argument('file'));
+                $this->safeOutput('info', 'Database restored from '.$this->argument('file'));
+
+                foreach ([...$result->unrestored, ...$result->warnings] as $notice) {
+                    $this->safeOutput('warn', 'Note: '.$notice);
+                }
 
                 return self::SUCCESS;
             } catch (Throwable $e) {
                 Log::error('Database restore failed: '.$e->getMessage(), ['file' => $this->argument('file')]);
-                $this->error('Database restore failed: '.$e->getMessage());
+                $this->safeOutput('error', 'Database restore failed: '.$e->getMessage());
 
                 return self::FAILURE;
             } finally {

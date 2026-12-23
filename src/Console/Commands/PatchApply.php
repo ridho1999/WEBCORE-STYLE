@@ -2,18 +2,18 @@
 
 namespace CoreBank\Master\Console\Commands;
 
+use CoreBank\Master\Console\Concerns\WritesUntrustedOutput;
 use CoreBank\Master\Support\Backup\DatabaseBackupService;
+use CoreBank\Master\Support\Backup\DatabaseConnectionResolver;
 use CoreBank\Master\Support\Backup\DatabaseRestoreService;
 use CoreBank\Master\Support\Backup\ProcessRunnerContract;
 use CoreBank\Master\Support\Patch\PatchInspector;
 use CoreBank\Master\Support\Patch\PatchManifest;
 use Illuminate\Console\Command;
-use Illuminate\Support\ConfigurationUrlParser;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
-use Symfony\Component\Console\Formatter\OutputFormatter;
 use Throwable;
 use ZipArchive;
 
@@ -30,7 +30,7 @@ use ZipArchive;
  * before invoking the restore, which releases any lock this same process's
  * own (possibly still-open-transaction) connection might be holding, and the
  * restore client itself is bound by a `lock_wait_timeout` (see
- * DatabaseRestoreService::mysqlCommand(), configurable via
+ * DatabaseClient::command(), configurable via
  * master.backup.lock_wait_timeout) so a single mysql session won't wait on a
  * lock forever. What remains open: that bound applies per-statement within
  * one mysql session, not as a single overall deadline for the whole restore
@@ -41,6 +41,8 @@ use ZipArchive;
  */
 class PatchApply extends Command
 {
+    use WritesUntrustedOutput;
+
     protected $signature = 'master:patch-apply {path}';
 
     protected $description = 'Apply a patch zip: validate, back up DB and files, write the payload, run new migrations, and roll both back on failure';
@@ -63,7 +65,7 @@ class PatchApply extends Command
         }
 
         foreach ($report->forbiddenFiles as $forbiddenFile) {
-            $this->error("Forbidden file in patch payload: {$forbiddenFile}");
+            $this->safeOutput('error', "Forbidden file in patch payload: {$forbiddenFile}");
         }
 
         if (! $report->safeToApply) {
@@ -71,7 +73,7 @@ class PatchApply extends Command
         }
 
         foreach ($report->driftWarnings as $warning) {
-            $this->warn($warning);
+            $this->safeOutput('warn', $warning);
         }
 
         $installPath = rtrim(config('master.patch.install_path'), DIRECTORY_SEPARATOR);
@@ -87,7 +89,7 @@ class PatchApply extends Command
         try {
             $this->validatePayloadPaths($manifest, $installPath);
         } catch (Throwable $e) {
-            $this->error('Patch rejected: '.$e->getMessage());
+            $this->safeOutput('error', 'Patch rejected: '.$e->getMessage());
 
             return self::FAILURE;
         }
@@ -99,7 +101,7 @@ class PatchApply extends Command
         try {
             $migrateDatabaseOption = $this->resolveMigrateDatabaseOption();
         } catch (Throwable $e) {
-            $this->error('Patch rejected: '.$e->getMessage());
+            $this->safeOutput('error', 'Patch rejected: '.$e->getMessage());
 
             return self::FAILURE;
         }
@@ -139,12 +141,28 @@ class PatchApply extends Command
                 $backupFullPath = $backupService->backup();
             } catch (Throwable $e) {
                 $this->safeLog('error', 'Patch apply aborted: database backup failed; no files were touched.', ['error' => $e->getMessage()]);
-                $this->error('Patch apply aborted: database backup failed: '.$e->getMessage());
+                $this->safeOutput('error', 'Patch apply aborted: database backup failed: '.$e->getMessage());
 
                 return self::FAILURE;
             }
 
             $backupFile = basename($backupFullPath);
+
+            // Prove the rollback is possible while there is still nothing to
+            // roll back: finding out halfway through a failed patch that the
+            // account may not import its own dump would be too late.
+            try {
+                foreach ($restoreService->assertRestorable($backupFile) as $limitation) {
+                    $this->safeLog('warning', $limitation);
+                    $this->safeOutput('warn', $limitation);
+                }
+            } catch (Throwable $e) {
+                $this->safeLog('error', 'Patch apply aborted: the database could not be rolled back; no files were touched.', ['error' => $e->getMessage()]);
+                $this->safeOutput('error', 'Patch apply aborted: the database could not be rolled back if this patch failed; no files were touched: '.$e->getMessage());
+
+                return self::FAILURE;
+            }
+
             $snapshotPath = $backupPath.'/patch-file-snapshot-'.now()->format('Y_m_d_His').'.tar.gz';
 
             try {
@@ -154,7 +172,7 @@ class PatchApply extends Command
                 // Nothing has been written yet at this point — the database
                 // backup above is simply an unused, harmless extra file.
                 $this->safeLog('error', 'Patch apply aborted: could not snapshot installed files; no files were touched.', ['error' => $e->getMessage()]);
-                $this->error('Patch apply aborted: '.$e->getMessage());
+                $this->safeOutput('error', 'Patch apply aborted: '.$e->getMessage());
 
                 return self::FAILURE;
             }
@@ -209,12 +227,8 @@ class PatchApply extends Command
                 // version, leaving the two permanently out of sync).
                 $this->recordInstalledVersion($manifest->toVersion);
 
-                try {
-                    $this->safeLog('info', 'Patch applied successfully.', ['to_version' => $manifest->toVersion]);
-                    $this->info("Patch applied successfully. New version: {$manifest->toVersion}");
-                } catch (Throwable) {
-                    // Best-effort only — see the comment above.
-                }
+                $this->safeLog('info', 'Patch applied successfully.', ['to_version' => $manifest->toVersion]);
+                $this->safeOutput('info', "Patch applied successfully. New version: {$manifest->toVersion}");
 
                 return self::SUCCESS;
             } catch (Throwable $e) {
@@ -258,23 +272,12 @@ class PatchApply extends Command
         string $installPath,
         array $createdDirectories
     ): int {
-        // New Important finding (round 4): $cause's message is exception text
-        // that this process did not author (a migration can throw literally
-        // anything, including console-formatter-breaking tags like
-        // "</info>"). Printed raw, that text goes through Symfony's console
-        // output formatter UNESCAPED — a message containing formatter syntax
-        // throws an uncaught InvalidArgumentException from $this->error()
-        // itself, skipping the ENTIRE rollback with no "ROLLBACK INCOMPLETE"
-        // message at all. N4 (surfacing the real root cause below) makes
-        // this more likely to trigger, not less, so both are fixed together:
-        // every exception-derived string printed to console output on this
-        // path is escaped via OutputFormatter::escape(), and every such
-        // print goes through safeOutput() (nothing printed here is allowed
-        // to abort recovery, exactly like safeLog() already guarantees for
-        // logging).
+        // $cause's message is text this process did not author, and nothing
+        // printed or logged from here on may abort recovery: see safeOutput()
+        // and safeLog().
         $description = $this->describeCauseForReporting($cause);
 
-        $this->safeOutput('error', 'Patch apply failed: '.OutputFormatter::escape($description).'. Rolling back.');
+        $this->safeOutput('error', 'Patch apply failed: '.$description.'. Rolling back.');
 
         // N1: this Log::error() call used to be unguarded, before anything
         // was actually restored — a broken log sink (full disk, unwritable
@@ -286,7 +289,7 @@ class PatchApply extends Command
         $this->safeLog('error', 'Patch apply failed; rolling back.', ['error' => $description]);
 
         // N6 (partial fix, plus a bounded lock-wait timeout on the restore
-        // client itself — see mysqlCommand() in DatabaseRestoreService):
+        // client itself — see DatabaseClient::command()):
         // release EVERY connection this process has actually opened so far
         // (not just the one connection migrate happened to use — minor
         // finding, round 4) before asking the separate `mysql` CLI to DROP
@@ -301,9 +304,16 @@ class PatchApply extends Command
         $this->purgeOpenConnections();
 
         $dbRestoreError = null;
+        $restored = null;
 
         try {
-            $restoreService->restore($backupFile);
+            $restored = $restoreService->restore($backupFile);
+
+            // The import succeeded, but something the patch changed could not
+            // be put back: that is not the pre-apply state.
+            if ($restored->unrestored !== []) {
+                $dbRestoreError = 'tables and views were restored, but '.implode('; ', $restored->unrestored);
+            }
         } catch (Throwable $e) {
             $dbRestoreError = $e->getMessage();
         }
@@ -345,15 +355,15 @@ class PatchApply extends Command
         $this->safeOutput('error', "File snapshot for manual restore: {$snapshotPath}");
 
         if ($dbRestoreError !== null) {
-            $this->safeOutput('error', 'Database restore failed: '.OutputFormatter::escape($dbRestoreError));
+            $this->safeOutput('error', ($restored === null ? 'Database restore failed: ' : 'Database restore incomplete: ').$dbRestoreError);
         }
 
         if ($fileRestoreError !== null) {
-            $this->safeOutput('error', 'File restore failed: '.OutputFormatter::escape($fileRestoreError));
+            $this->safeOutput('error', 'File restore failed: '.$fileRestoreError);
         }
 
         if ($cleanupError !== null) {
-            $this->safeOutput('error', 'Cleanup of newly-created files failed: '.OutputFormatter::escape($cleanupError));
+            $this->safeOutput('error', 'Cleanup of newly-created files failed: '.$cleanupError);
         }
 
         return self::FAILURE;
@@ -370,23 +380,6 @@ class PatchApply extends Command
     {
         try {
             Log::{$level}($message, $context);
-        } catch (Throwable) {
-            // Intentionally swallowed — see method docblock.
-        }
-    }
-
-    /**
-     * New Important finding (round 4): console output on the recovery path
-     * must be just as unable to abort recovery as logging already is (see
-     * safeLog()) — printing exception-derived text through Symfony's console
-     * formatter can itself throw (e.g. a message containing `</info>`), and
-     * an uncaught exception here would skip the rest of rollback() exactly
-     * like an uncaught Log:: failure used to.
-     */
-    private function safeOutput(string $method, string $message): void
-    {
-        try {
-            $this->{$method}($message);
         } catch (Throwable) {
             // Intentionally swallowed — see method docblock.
         }
@@ -464,12 +457,11 @@ class PatchApply extends Command
      */
     private function resolveMigrateDatabaseOption(): ?string
     {
-        $tenant = config('database.connections.tenant') ?? [];
         $defaultName = config('database.default');
-        $default = config("database.connections.{$defaultName}") ?? [];
+        $tenant = DatabaseConnectionResolver::resolve('tenant');
 
-        $tenantIdentity = $this->connectionIdentity($tenant);
-        $defaultIdentity = $this->connectionIdentity($default);
+        $tenantIdentity = DatabaseConnectionResolver::identity($tenant);
+        $defaultIdentity = DatabaseConnectionResolver::identity(DatabaseConnectionResolver::resolve($defaultName));
 
         if ($tenantIdentity !== null && $defaultIdentity !== null) {
             if ($tenantIdentity === $defaultIdentity) {
@@ -510,51 +502,6 @@ class PatchApply extends Command
             'cannot verify that migrate would run against the same database as backup/restore: the tenant connection'
             .' is not configured with enough information (at least a driver) to target explicitly'
         );
-    }
-
-    /**
-     * A connection "identity" combining every field that actually determines
-     * which physical database a client connects to: host-or-unix_socket
-     * (mutually exclusive, so treated as two distinct kinds of identity —
-     * N5: a host-based and a socket-based connection are never silently
-     * assumed to be "the same machine"), port (normalized to MySQL's default
-     * 3306 when unset, so an implicit vs explicit default port is never
-     * mistaken for a mismatch — N5), and the database name. `driver` is
-     * deliberately NOT part of the comparison: mysqldump/mysql (what
-     * backup/restore actually use) don't care about it either, and this
-     * class's own resolvability check elsewhere already treats its absence
-     * as "not a real connection to redirect migrate to", independent of this
-     * identity comparison. Returns null when there isn't enough information
-     * (no database, or neither a host nor a unix_socket) to identify a
-     * target at all.
-     *
-     * Minor finding (round 4): resolves Laravel's own `url` config key
-     * FIRST, the same way Laravel's own connection factory does internally
-     * (via ConfigurationUrlParser), before extracting host/port/database —
-     * otherwise a connection whose `url` points at a different database than
-     * its discrete host/database fields would be compared by the
-     * (irrelevant, overridden) discrete fields and incorrectly pass as "the
-     * same connection".
-     */
-    private function connectionIdentity(array $connection): ?string
-    {
-        $connection = (new ConfigurationUrlParser())->parseConfiguration($connection);
-
-        if (empty($connection['database'])) {
-            return null;
-        }
-
-        if (! empty($connection['unix_socket'])) {
-            return implode('|', ['socket:'.$connection['unix_socket'], $connection['database']]);
-        }
-
-        if (empty($connection['host'])) {
-            return null;
-        }
-
-        $port = $connection['port'] ?? 3306;
-
-        return implode('|', [$connection['host'], (string) $port, $connection['database']]);
     }
 
     /**

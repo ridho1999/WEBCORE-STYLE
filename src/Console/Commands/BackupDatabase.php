@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Console\Commands;
 
+use CoreBank\Master\Console\Concerns\WritesUntrustedOutput;
 use CoreBank\Master\Support\Backup\DatabaseBackupService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -9,6 +10,8 @@ use Throwable;
 
 class BackupDatabase extends Command
 {
+    use WritesUntrustedOutput;
+
     protected $signature = 'master:backup-database';
 
     protected $description = 'Dump the tenant database to a gzipped file, with a retention sweep';
@@ -53,12 +56,12 @@ class BackupDatabase extends Command
             try {
                 $file = $service->backup();
 
-                $this->info('Database backup written to '.$file);
+                $this->safeOutput('info', 'Database backup written to '.$file);
 
                 return self::SUCCESS;
             } catch (Throwable $e) {
                 Log::error('Database backup failed: '.$e->getMessage());
-                $this->error('Database backup failed: '.$e->getMessage());
+                $this->safeOutput('error', 'Database backup failed: '.$e->getMessage());
 
                 return self::FAILURE;
             } finally {

@@ -5,14 +5,21 @@ namespace CoreBank\Master\Support\Backup;
 use RuntimeException;
 
 /**
- * Extracted from BackupRestore::handle() (same reasoning as
- * DatabaseBackupService), with one behavior ADDITION ruled for in this round
- * of review (C4): every table currently in the tenant database is dropped
- * before the dump is imported, so a restore always leaves the schema in
- * exactly the state the dump describes — never a mix of old and new tables
- * (e.g. a table a later, since-rolled-back migration created, which the dump
- * predates and therefore never mentions, would otherwise survive the
- * "restore" untouched).
+ * Returns the tenant database to the state a dump describes.
+ *
+ * C4: tables and views are dropped before the import, so nothing a
+ * since-undone migration created survives next to the restored schema. The
+ * dump always recreates every table and view, so dropping all of them is safe.
+ *
+ * Routines and events are different: whether the dump recreates them depends
+ * on what the account that took it was allowed to read. They are only dropped
+ * when the dump's SchemaInventory proves they were created after it. One that
+ * predates the dump is either replaced by the import itself (mysqldump writes
+ * DROP ... IF EXISTS before each) or left alone.
+ *
+ * Every check runs in plan(), before the first destructive statement. The two
+ * drops are ordered so that the one more likely to be refused — routines and
+ * events, error 1370/1044 — runs while all tables still exist.
  */
 class DatabaseRestoreService
 {
@@ -24,79 +31,287 @@ class DatabaseRestoreService
      *
      * @throws RuntimeException on any failure
      */
-    public function restore(string $filename): void
+    public function restore(string $filename): RestoreResult
     {
-        $path = config('master.backup.path');
-        $base = realpath($path);
+        $plan = $this->plan($filename);
+
+        $this->dropCreatedSinceDump($plan);
+        $this->dropTablesAndViews($plan);
+        $this->import($plan, $filename);
+
+        return $plan->result;
+    }
+
+    /**
+     * Runs every check restore() would run, without changing anything, so a
+     * caller about to modify the database can find out first whether it could
+     * be rolled back.
+     *
+     * @return list<string> limitations the operator should know about
+     *
+     * @throws RuntimeException when the dump could not be restored
+     */
+    public function assertRestorable(string $filename): array
+    {
+        $plan = $this->plan($filename);
+        $limitations = $plan->result->warnings;
+
+        foreach (['ROUTINE', 'EVENT'] as $kind) {
+            $names = array_column($plan->inventory?->objects($kind) ?? [], 'name');
+
+            if ($names !== [] && ! $plan->inventory->isCaptured($kind)) {
+                $limitations[] = sprintf(
+                    'The database account may not read or recreate the existing stored %ss (%s). A rollback leaves them as they are, but cannot undo a change this patch makes to them.',
+                    strtolower($kind),
+                    implode(', ', $names),
+                );
+            }
+        }
+
+        return $limitations;
+    }
+
+    private function plan(string $filename): RestorePlan
+    {
+        $file = $this->validatedPath($filename);
+        $connection = DatabaseConnectionResolver::tenant();
+        $this->assertUsableDump($file, $filename);
+
+        $client = new DatabaseClient($this->runner, $connection);
+        $dumped = SchemaInventory::fromDumpFile($file);
+
+        [$tables, $views] = $client->tablesAndViews();
+        $current = $client->inventory();
+        $grants = $client->grants();
+
+        $this->assertImportPermitted($dumped, $current, $grants);
+
+        $warnings = [];
+
+        if ($grants->allows('TRIGGER') === false) {
+            $warnings[] = 'The database account lacks the TRIGGER privilege, so it cannot see whether tables have triggers. Any that exist are not in the backup, and a restore or rollback removes them.';
+        }
+
+        return new RestorePlan(
+            $file,
+            $connection['database'],
+            $client,
+            $dumped,
+            $tables,
+            $views,
+            $dumped === null ? [] : $this->createdSince($dumped, $current),
+            new RestoreResult($this->unrestorable($dumped, $current), $warnings),
+        );
+    }
+
+    private function validatedPath(string $filename): string
+    {
+        $base = realpath(config('master.backup.path'));
 
         // realpath() on both sides (not just the candidate) so a symlink/
-        // relative segment in $path itself doesn't make the prefix check wrong.
+        // relative segment in the configured path itself doesn't make the
+        // prefix check wrong.
         $candidate = $base === false ? false : realpath($base.'/'.$filename);
 
         if ($base === false || $candidate === false || ! str_starts_with($candidate, rtrim($base, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR)) {
             throw new RuntimeException('invalid backup file: must exist inside the configured backup directory');
         }
 
-        // N3: a patch-apply file-snapshot tar.gz (written by PatchApply's own
-        // rollback mechanism, see PatchApply::snapshotFiles()) lives in this
-        // SAME directory and also passes `gunzip -t` (both are simply gzip
-        // streams) — restoring one here would drop every table in the
-        // database and then fail outright importing a tar archive as SQL,
-        // where the previous code failed only AFTER already dropping
-        // everything. Dumps and snapshots use distinct, well-known filename
-        // patterns (see DatabaseBackupService::backup() and
-        // PatchApply::$snapshotPath), so refuse anything that doesn't match
-        // a genuine dump's pattern before touching the database at all.
+        // N3: PatchApply's file snapshots (tar.gz) live in this SAME directory
+        // and are valid gzip streams too.
         if (! preg_match('/\.sql\.gz$/', $filename) || str_starts_with(basename($filename), 'patch-file-snapshot-')) {
             throw new RuntimeException(
                 "refusing to restore \"{$filename}\": expected a database dump (*.sql.gz), not a file snapshot or other archive"
             );
         }
 
-        $connection = config('database.connections.tenant');
+        return $candidate;
+    }
 
-        // Fail loudly instead of silently falling back to root@127.0.0.1 with
-        // an empty database name — that would restore into the wrong (or no)
-        // database without a word of warning.
-        if ($connection === null || empty($connection['database'])) {
-            throw new RuntimeException('the tenant database connection is not configured');
-        }
-
-        // Validate the gzip stream's integrity BEFORE touching the database at
-        // all. This catches a truncated/corrupt backup file up front — relying
-        // on the restore pipe's own exit status alone would only catch it
-        // *after* mysql had already applied a partial dump.
-        $integrity = $this->runner->run(['gunzip', '-t', $candidate]);
+    /**
+     * The restore pipe's own exit status would only reveal a bad file after
+     * the database had already been emptied.
+     */
+    private function assertUsableDump(string $file, string $filename): void
+    {
+        $integrity = $this->runner->run(['gunzip', '-t', $file]);
 
         if (! $integrity->successful()) {
-            throw new RuntimeException('backup file is corrupt or truncated ('.$this->describeProcessFailure($integrity).')');
+            throw new RuntimeException('backup file is corrupt or truncated ('.DatabaseClient::describeFailure($integrity).')');
         }
 
-        // Minor finding (round 4): the filename pattern check above only
-        // catches a MISNAMED file — a file that was simply renamed to
-        // "*.sql.gz" (a renamed file-snapshot, or any other archive) still
-        // passes both that check and `gunzip -t` (both are valid gzip
-        // streams). A genuinely EMPTY dump (a truncated/corrupt backup whose
-        // gzip wrapper still happens to be intact) would also sail through
-        // both checks and then "successfully" wipe the database and import
-        // nothing, which would misreport SUCCESS. Sniff a small decompressed
-        // prefix and confirm it actually looks like SQL content before
-        // touching the database at all.
-        $sniff = $this->runner->run(['bash', '-c', sprintf('gunzip -c %s 2>/dev/null | head -c 4096', escapeshellarg($candidate))]);
+        // A valid gzip stream can still hold anything: a renamed archive...
+        $head = $this->runner->run(['bash', '-c', sprintf('gunzip -c %s 2>/dev/null | head -c 4096', escapeshellarg($file))]);
 
-        if (! $sniff->successful() || ! $this->looksLikeSqlDump($sniff->output)) {
+        if (! $head->successful() || ! SqlDump::looksLikeSql($head->output)) {
+            throw new RuntimeException("refusing to restore \"{$filename}\": decompressed content does not look like a SQL dump");
+        }
+
+        // ...or a dump that stops early, even right after its header.
+        $tail = $this->runner->run(['bash', '-c', sprintf('gunzip -c %s 2>/dev/null | tail -c %d', escapeshellarg($file), SqlDump::TAIL_BYTES)]);
+
+        if (! $tail->successful() || ! SqlDump::isComplete($tail->output)) {
+            throw new RuntimeException("refusing to restore \"{$filename}\": the dump is incomplete (it does not end with mysqldump's \"Dump completed\" marker)");
+        }
+    }
+
+    /**
+     * An import that is refused halfway leaves the database without most of
+     * its tables, so anything the server would certainly refuse is refused
+     * here instead. Privileges that cannot be judged (see DatabaseGrants) do
+     * not block.
+     */
+    private function assertImportPermitted(?SchemaInventory $dumped, SchemaInventory $current, DatabaseGrants $grants): void
+    {
+        $privileges = ['CREATE', 'DROP', 'ALTER', 'INSERT', 'LOCK TABLES'];
+        $recreated = $dumped?->objects('VIEW', 'TRIGGER') ?? [];
+
+        if ($dumped?->objects('VIEW')) {
+            $privileges[] = 'CREATE VIEW';
+        }
+
+        if ($dumped?->objects('TRIGGER')) {
+            $privileges[] = 'TRIGGER';
+        }
+
+        if ($dumped?->routinesCaptured && $dumped->objects('ROUTINE')) {
+            array_push($privileges, 'CREATE ROUTINE', 'ALTER ROUTINE');
+            $recreated += $dumped->objects('ROUTINE');
+        }
+
+        if ($dumped?->eventsCaptured && $dumped->objects('EVENT')) {
+            $privileges[] = 'EVENT';
+            $recreated += $dumped->objects('EVENT');
+        }
+
+        $missing = array_values(array_filter($privileges, fn (string $privilege) => $grants->allows($privilege) === false));
+
+        $foreign = array_filter($recreated, fn (array $object) => $object['definer'] !== $current->user);
+
+        if ($foreign !== [] && $grants->allowsForeignDefiner($current->protectsSystemUsers) === false) {
+            $missing[] = ($current->protectsSystemUsers ? 'SET_USER_ID (or SET_ANY_DEFINER) and SYSTEM_USER' : 'SUPER or SET USER').', to recreate objects owned by another DEFINER: '.implode(', ', array_column($foreign, 'name'));
+        }
+
+        $restricted = array_filter($recreated, fn (array $object) => $object['kind'] === 'TRIGGER' || $object['type'] === 'FUNCTION');
+
+        if ($restricted !== [] && $current->binlogRestrictsCreators && $grants->allowsGlobally('SUPER') === false) {
+            $missing[] = 'SUPER (or log_bin_trust_function_creators=1 on the server), to recreate: '.implode(', ', array_column($restricted, 'name'));
+        }
+
+        if ($missing !== []) {
             throw new RuntimeException(
-                "refusing to restore \"{$filename}\": decompressed content does not look like a SQL dump"
+                "the database account {$current->user} could not import this dump, so nothing was dropped. Missing privileges: ".implode('; ', $missing)
             );
         }
+    }
 
-        // C4/N2/minor-5: drop every table, view, procedure, and function
-        // currently in the database BEFORE importing the dump, so the
-        // restored schema is exactly what the dump describes — nothing left
-        // over from whatever was applied (and is being undone) since the
-        // dump was taken.
-        $this->dropExistingSchemaObjects($connection);
+    /**
+     * Not in the inventory is not enough: the account that took the dump may
+     * simply not have been able to see it. Only one that is also younger than
+     * the dump was certainly not there before.
+     *
+     * @return list<array>
+     */
+    private function createdSince(SchemaInventory $dumped, SchemaInventory $current): array
+    {
+        return array_values(array_filter(
+            array_diff_key($current->objects('ROUTINE', 'EVENT'), $dumped->objects('ROUTINE', 'EVENT')),
+            fn (array $object) => $object['created'] >= $dumped->takenAt,
+        ));
+    }
 
+    /** @return list<string> */
+    private function unrestorable(?SchemaInventory $dumped, SchemaInventory $current): array
+    {
+        $now = $current->objects('ROUTINE', 'EVENT');
+
+        if ($dumped === null) {
+            return $now === [] ? [] : [
+                'the backup does not record stored routines or events, so the existing ones were left untouched: '.implode(', ', array_column($now, 'name')),
+            ];
+        }
+
+        $unrestorable = [];
+
+        foreach ($dumped->objects('ROUTINE', 'EVENT') as $key => $object) {
+            if ($dumped->isCaptured($object['kind'])) {
+                continue;
+            }
+
+            $label = 'stored '.strtolower($object['kind'])." {$object['name']}";
+
+            if (! isset($now[$key])) {
+                $unrestorable[] = "{$label} no longer exists, and the backup does not contain its definition";
+            } elseif ($now[$key]['altered'] !== $object['altered']) {
+                $unrestorable[] = "{$label} was changed after the backup, and the backup does not contain its original definition";
+            }
+        }
+
+        return $unrestorable;
+    }
+
+    private function dropCreatedSinceDump(RestorePlan $plan): void
+    {
+        if ($plan->createdSinceDump === []) {
+            return;
+        }
+
+        $statements = array_map(function (array $object): string {
+            $name = DatabaseClient::quoteIdentifier($object['name']);
+
+            return match ($object['kind'] === 'EVENT' ? 'EVENT' : $object['type']) {
+                'EVENT' => "DROP EVENT IF EXISTS {$name};",
+                'FUNCTION' => "DROP FUNCTION IF EXISTS {$name};",
+                // MariaDB only parses package DDL in Oracle mode.
+                'PACKAGE' => "SET @master_sql_mode = @@sql_mode; SET sql_mode = ORACLE; DROP PACKAGE IF EXISTS {$name}; SET sql_mode = @master_sql_mode;",
+                'PACKAGE BODY' => "SET @master_sql_mode = @@sql_mode; SET sql_mode = ORACLE; DROP PACKAGE BODY IF EXISTS {$name}; SET sql_mode = @master_sql_mode;",
+                default => "DROP PROCEDURE IF EXISTS {$name};",
+            };
+        }, $plan->createdSinceDump);
+
+        $result = $plan->client->execute(implode(' ', $statements));
+
+        if (! $result->successful()) {
+            throw new RuntimeException(
+                'could not drop the stored routines/events created since the backup; no table or view was dropped ('.DatabaseClient::describeFailure($result).')'
+            );
+        }
+    }
+
+    private function dropTablesAndViews(RestorePlan $plan): void
+    {
+        if ($plan->tables === [] && $plan->views === []) {
+            return;
+        }
+
+        // FOREIGN_KEY_CHECKS is off so table drop order never matters. Views
+        // first: if this fails on a held lock, no table data has been lost.
+        $statements = ['SET FOREIGN_KEY_CHECKS=0;'];
+
+        if ($plan->views !== []) {
+            $statements[] = 'DROP VIEW IF EXISTS '.$this->identifierList($plan->views).';';
+        }
+
+        if ($plan->tables !== []) {
+            $statements[] = 'DROP TABLE IF EXISTS '.$this->identifierList($plan->tables).';';
+        }
+
+        $statements[] = 'SET FOREIGN_KEY_CHECKS=1;';
+
+        $result = $plan->client->execute(implode(' ', $statements));
+
+        if (! $result->successful()) {
+            throw new RuntimeException('could not drop existing tables/views before restore ('.DatabaseClient::describeFailure($result).')');
+        }
+    }
+
+    private function identifierList(array $names): string
+    {
+        return implode(', ', array_map([DatabaseClient::class, 'quoteIdentifier'], $names));
+    }
+
+    private function import(RestorePlan $plan, string $filename): void
+    {
         // Dijalankan lewat shell (bukan Process array murni) karena di sinilah
         // file gzip perlu benar-benar di-pipe sebagai stdin ke client mysql —
         // ProcessRunnerContract tidak mengekspos parameter input terpisah.
@@ -106,232 +321,42 @@ class DatabaseRestoreService
         // status exit mysql seperti bash default.
         $shell = sprintf(
             'set -o pipefail; gunzip -c %s | %s',
-            escapeshellarg($candidate),
-            implode(' ', array_map('escapeshellarg', [...$this->mysqlCommand($connection), $connection['database']]))
+            escapeshellarg($plan->file),
+            implode(' ', array_map('escapeshellarg', [...$plan->client->command(), $plan->database]))
         );
 
-        // Password via MYSQL_PWD env var, never a CLI argument — a CLI arg is
-        // visible to any other process on the host via `ps`.
-        $result = $this->runner->run(['bash', '-c', $shell], ['MYSQL_PWD' => $connection['password'] ?? '']);
+        $result = $this->runner->run(['bash', '-c', $shell], $plan->client->environment());
 
         if (! $result->successful()) {
-            throw new RuntimeException('mysql exited with a non-zero status while restoring the dump ('.$this->describeProcessFailure($result).')');
+            throw new RuntimeException(
+                'mysql exited with a non-zero status while restoring the dump, so the database is incomplete; '
+                ."fix the cause and run master:backup-restore {$filename} again (".$this->describeImportFailure($result).')'
+            );
         }
     }
 
     /**
-     * A conservative, cheap sniff of a decompressed prefix: real mysqldump
-     * output always starts with a `-- MySQL dump`/`-- MariaDB dump` header
-     * comment (unless `--skip-comments` was used, which this codebase's own
-     * DatabaseBackupService never passes), or at minimum some other
-     * SQL/DDL-shaped text. Empty content, or content that looks like
-     * anything else (a tar header, random bytes), is rejected.
+     * MariaDB's client echoes the failing statement to stderr — for an import
+     * that is an INSERT full of customer rows, which must never reach console
+     * output or laravel.log. Only the server's own error line is kept, without
+     * its text for errors that quote the data itself: SQLSTATE 22/23, syntax
+     * errors (1064) and incorrect values (1366, 1525).
      */
-    private function looksLikeSqlDump(string $head): bool
+    private function describeImportFailure(ProcessRunResult $result): string
     {
-        $head = ltrim($head);
+        $description = "exit code {$result->exitCode}";
 
-        if ($head === '') {
-            return false;
+        if (preg_match_all('/^(ERROR (\d+) \((\w+)\)[^:\n]*):?([^\n]*)$/m', $result->errorOutput, $matches, PREG_SET_ORDER)) {
+            [, $code, $number, $state, $text] = end($matches);
+            $quotesData = in_array(substr($state, 0, 2), ['22', '23'], true) || in_array($number, ['1064', '1366', '1525'], true);
+
+            return "{$description}: {$code}".($quotesData ? '' : ":{$text}");
         }
 
-        return str_contains($head, '-- MySQL dump')
-            || str_contains($head, '-- MariaDB dump')
-            || preg_match('/^(--|\/\*|CREATE\s|INSERT\s|DROP\s|LOCK\s|UNLOCK\s|SET\s)/i', $head) === 1;
-    }
-
-    /**
-     * Enumerates every table, view, stored procedure, and stored function in
-     * the tenant database (through the same ProcessRunnerContract as
-     * everything else here, so this stays fakeable in tests the same way)
-     * and drops them all in one statement batch. FOREIGN_KEY_CHECKS is
-     * disabled for the duration so table drop order never matters.
-     *
-     * N2: SHOW FULL TABLES (not plain SHOW TABLES) and a separate DROP VIEW
-     * IF EXISTS are required because a plain DROP TABLE does not touch
-     * views. Minor finding (round 4): the same gap exists one level further
-     * for stored procedures/functions — DROP PROCEDURE/FUNCTION don't
-     * support a comma list, so each gets its own statement.
-     */
-    private function dropExistingSchemaObjects(array $connection): void
-    {
-        $listCommand = [
-            ...$this->mysqlCommand($connection),
-            '--batch', '--skip-column-names',
-            '--execute', 'SHOW FULL TABLES',
-            $connection['database'],
-        ];
-
-        $listResult = $this->runner->run($listCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
-
-        if (! $listResult->successful()) {
-            throw new RuntimeException('could not enumerate existing tables before restore ('.$this->describeProcessFailure($listResult).')');
+        if (preg_match('/^(?:gzip|gunzip|bash|mysql|mariadb):[^\n]*$/m', $result->errorOutput, $match)) {
+            return "{$description}: {$match[0]}";
         }
 
-        $tables = [];
-        $views = [];
-
-        foreach (explode("\n", $listResult->output) as $line) {
-            $line = trim($line);
-
-            if ($line === '') {
-                continue;
-            }
-
-            // SHOW FULL TABLES yields "<name>\t<type>" with --batch
-            // --skip-column-names; a plain SHOW TABLES-shaped fake result
-            // (no tab, used by existing tests) simply has no second column
-            // and defaults safely to a base table.
-            $columns = explode("\t", $line);
-            $type = $columns[1] ?? 'BASE TABLE';
-
-            if (strtoupper($type) === 'VIEW') {
-                $views[] = $columns[0];
-            } else {
-                $tables[] = $columns[0];
-            }
-        }
-
-        $routineListCommand = [
-            ...$this->mysqlCommand($connection),
-            '--batch', '--skip-column-names',
-            '--execute', 'SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()',
-            $connection['database'],
-        ];
-
-        $routineListResult = $this->runner->run($routineListCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
-
-        if (! $routineListResult->successful()) {
-            throw new RuntimeException('could not enumerate existing stored routines before restore ('.$this->describeProcessFailure($routineListResult).')');
-        }
-
-        $procedures = [];
-        $functions = [];
-
-        foreach (explode("\n", $routineListResult->output) as $line) {
-            $line = trim($line);
-
-            if ($line === '') {
-                continue;
-            }
-
-            $columns = explode("\t", $line);
-            $type = strtoupper($columns[1] ?? '');
-
-            if ($type === 'FUNCTION') {
-                $functions[] = $columns[0];
-            } else {
-                $procedures[] = $columns[0];
-            }
-        }
-
-        if ($tables === [] && $views === [] && $procedures === [] && $functions === []) {
-            return;
-        }
-
-        $statements = ['SET FOREIGN_KEY_CHECKS=0;'];
-
-        if ($views !== []) {
-            $statements[] = 'DROP VIEW IF EXISTS '.implode(', ', $this->quoteIdentifiers($views)).';';
-        }
-
-        if ($tables !== []) {
-            $statements[] = 'DROP TABLE IF EXISTS '.implode(', ', $this->quoteIdentifiers($tables)).';';
-        }
-
-        // DROP PROCEDURE/FUNCTION don't support a comma-separated list like
-        // DROP TABLE/VIEW do — each needs its own statement.
-        foreach ($procedures as $name) {
-            $statements[] = 'DROP PROCEDURE IF EXISTS '.$this->quoteIdentifier($name).';';
-        }
-
-        foreach ($functions as $name) {
-            $statements[] = 'DROP FUNCTION IF EXISTS '.$this->quoteIdentifier($name).';';
-        }
-
-        $statements[] = 'SET FOREIGN_KEY_CHECKS=1;';
-
-        $dropCommand = [
-            ...$this->mysqlCommand($connection),
-            '--execute', implode(' ', $statements),
-            $connection['database'],
-        ];
-
-        $dropResult = $this->runner->run($dropCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
-
-        if (! $dropResult->successful()) {
-            throw new RuntimeException('could not drop existing tables/views/routines before restore ('.$this->describeProcessFailure($dropResult).')');
-        }
-    }
-
-    private function quoteIdentifiers(array $names): array
-    {
-        return array_map([$this, 'quoteIdentifier'], $names);
-    }
-
-    private function quoteIdentifier(string $name): string
-    {
-        return '`'.str_replace('`', '``', $name).'`';
-    }
-
-    /**
-     * N4: preserve the failing process's exit code and stderr/stdout through
-     * to the exception message — the operator debugging a failed/incomplete
-     * rollback otherwise has nothing to diagnose the actual root cause from.
-     * Unlike DatabaseBackupService's version of this helper, falling back to
-     * stdout here is safe: every command this service runs either produces
-     * no meaningful stdout on failure, or (SHOW FULL TABLES / the routine
-     * list) only ever returns schema metadata (table/routine NAMES), never
-     * customer row data.
-     */
-    private function describeProcessFailure(ProcessRunResult $result): string
-    {
-        $detail = trim($result->errorOutput) !== '' ? trim($result->errorOutput) : trim($result->output);
-
-        return 'exit code '.$result->exitCode.($detail !== '' ? ": {$detail}" : '');
-    }
-
-    /**
-     * Build the mysql client argv (WITHOUT the trailing database name — call
-     * sites append that themselves, since some need it in the middle of a
-     * larger option list rather than strictly last), branching on whichever
-     * connection method the tenant connection actually configures: a unix
-     * socket, or a host (with an optional port) — the two are mutually
-     * exclusive, standard MySQL CLI connection methods, so we never send both.
-     * Every element still passes through escapeshellarg() at the restore-pipe
-     * call site before it's joined into the shell string there.
-     */
-    private function mysqlCommand(array $connection): array
-    {
-        $command = [config('master.backup.mysql_path')];
-
-        if (! empty($connection['unix_socket'])) {
-            $command[] = '--socket';
-            $command[] = $connection['unix_socket'];
-        } else {
-            $command[] = '--host';
-            $command[] = $connection['host'] ?? '127.0.0.1';
-
-            if (! empty($connection['port'])) {
-                $command[] = '--port';
-                $command[] = (string) $connection['port'];
-            }
-        }
-
-        $command[] = '--user';
-        $command[] = $connection['username'] ?? 'root';
-
-        // N6: bound how long any single statement in this mysql session can
-        // wait on a metadata/row lock held by some OTHER session (a stuck
-        // migration transaction, a replica, a manual admin transaction)
-        // before giving up with a clean MySQL error — rather than hanging
-        // this whole restore (and the shared lock it's running under)
-        // indefinitely. Does not touch, kill, or wait on anything outside
-        // this one client session.
-        $lockWaitTimeout = (int) config('master.backup.lock_wait_timeout', 5);
-        $command[] = '--init-command';
-        $command[] = "SET SESSION lock_wait_timeout={$lockWaitTimeout}";
-
-        return $command;
+        return "{$description} (the client's error output is withheld because it may contain customer data)";
     }
 }

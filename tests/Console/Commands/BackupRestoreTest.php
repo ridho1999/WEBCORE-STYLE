@@ -3,7 +3,8 @@
 namespace CoreBank\Master\Tests\Console\Commands;
 
 use CoreBank\Master\Support\Backup\ProcessRunnerContract;
-use CoreBank\Master\Support\Backup\ProcessRunResult;
+use CoreBank\Master\Support\Backup\SchemaInventory;
+use CoreBank\Master\Tests\Support\Backup\FakeDatabaseRunner;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Support\Facades\Log;
 
@@ -21,94 +22,53 @@ class BackupRestoreTest extends TestCase
         ]);
     }
 
-    private function fakeRunner(int $exitCode, string $output): ProcessRunnerContract
+    /** @param  array  $answers  see FakeDatabaseRunner */
+    private function fakeRunner(array $answers = []): FakeDatabaseRunner
     {
-        return new class($exitCode, $output) implements ProcessRunnerContract
-        {
-            public array $lastCommand = [];
+        $runner = new FakeDatabaseRunner($answers);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
 
-            public array $lastEnv = [];
-
-            public array $calls = [];
-
-            public function __construct(private readonly int $exitCode, private readonly string $output) {}
-
-            public function run(array $command, array $env = []): ProcessRunResult
-            {
-                $this->lastCommand = $command;
-                $this->lastEnv = $env;
-                $this->calls[] = ['command' => $command, 'env' => $env];
-
-                // Round 4 (minor #1): the decompressed-content sniff always
-                // needs SQL-dump-shaped output to pass, regardless of
-                // whatever $output this particular test configured for its
-                // OWN assertions (table/routine listings, the restore
-                // pipe, etc.) — it is not what any of these simple
-                // constant-result tests are themselves testing.
-                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
-                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
-                }
-
-                return new ProcessRunResult($this->exitCode, $this->output);
-            }
-        };
+        return $runner;
     }
 
-    /**
-     * A runner that returns a different, pre-built ProcessRunResult for each
-     * successive run() call (in order, falling back to the last given result
-     * for any extra call) — needed to simulate e.g. "gunzip -t succeeds but
-     * the restore pipe fails", where a single constant-result fake can't
-     * distinguish between the two calls.
-     */
-    private function fakeRunnerQueue(array $results): ProcessRunnerContract
-    {
-        return new class($results) implements ProcessRunnerContract
-        {
-            public array $lastCommand = [];
-
-            public array $lastEnv = [];
-
-            public array $calls = [];
-
-            private int $index = 0;
-
-            public function __construct(private readonly array $results) {}
-
-            public function run(array $command, array $env = []): ProcessRunResult
-            {
-                $this->lastCommand = $command;
-                $this->lastEnv = $env;
-                $this->calls[] = ['command' => $command, 'env' => $env];
-
-                $result = $this->results[$this->index] ?? end($this->results);
-                $this->index++;
-
-                return $result;
-            }
-        };
-    }
-
-    public function test_restores_a_valid_backup_file_from_the_configured_backup_directory(): void
+    /** Writes a dump into a fresh backup directory and returns its file name. */
+    private function dumpFile(string $contents = FakeDatabaseRunner::DUMP, string $name = 'demo-20261223.sql.gz'): string
     {
         $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
         config(['master.backup.path' => $dir]);
         mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        file_put_contents($dir.'/'.$name, gzencode($contents));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        return $name;
+    }
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
+    private function inventory(array $objects, bool $routinesCaptured = true, bool $eventsCaptured = true): SchemaInventory
+    {
+        return new SchemaInventory('root@localhost', '2026-12-23 00:00:00', false, false, array_map(
+            fn (array $row) => array_combine(['kind', 'type', 'name', 'created', 'altered', 'definer', 'readable'], $row),
+            $objects,
+        ), $routinesCaptured, $eventsCaptured);
+    }
+
+    private const OLD = '2020-01-01 00:00:00';
+
+    private const NEW = '2026-12-23 01:00:00';
+
+    public function test_restores_a_valid_backup_file_from_the_configured_backup_directory(): void
+    {
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner();
+
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
         // Invoked through a shell so the decompressed dump can be piped into
         // the mysql client; the shell string carries the gunzip/mysql
         // invocation and the tenant connection's non-secret details.
-        $this->assertSame('bash', $runner->lastCommand[0]);
-        $this->assertSame('-c', $runner->lastCommand[1]);
-        $shell = $runner->lastCommand[2];
+        $import = $runner->call('import');
+        $this->assertSame($import, end($runner->calls));
+        $shell = $import['command'][2];
         $this->assertStringContainsString('gunzip -c', $shell);
-        $this->assertStringContainsString(realpath($dir.'/demo-20261223.sql.gz'), $shell);
+        $this->assertStringContainsString(realpath(config('master.backup.path').'/'.$file), $shell);
         $this->assertStringContainsString('--host', $shell);
         $this->assertStringContainsString('127.0.0.1', $shell);
         $this->assertStringContainsString('--user', $shell);
@@ -117,186 +77,95 @@ class BackupRestoreTest extends TestCase
 
         // Password must travel via the MYSQL_PWD env var, never as a CLI
         // argument (which would be visible to any other process via `ps`).
-        $this->assertSame('secret', $runner->lastEnv['MYSQL_PWD']);
-        $this->assertStringNotContainsString('secret', $shell);
+        $this->assertSame('secret', $import['env']['MYSQL_PWD']);
+        $this->assertStringNotContainsString('secret', json_encode(array_column($runner->calls, 'command')));
     }
 
     public function test_fails_when_the_mysql_restore_process_fails(): void
     {
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\n"), 'import' => FakeDatabaseRunner::failure()]);
 
-        // Integrity check, content sniff, SHOW TABLES, routine list, and
-        // DROP TABLE all succeed; the restore pipe (last call) fails — a
-        // constant-result fake can't distinguish the calls, so this uses the
-        // queue variant to exercise the restore-pipe-failure path
-        // specifically.
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"),
-            new ProcessRunResult(0, "widgets\n"),
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(1, ''),
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(1);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
-
-        $this->assertCount(6, $runner->calls);
+        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'drop-tables', 'import'], $runner->kinds());
     }
 
     public function test_drops_every_existing_table_before_importing_the_dump(): void
     {
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\nmerchants\n")]);
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"), // content sniff
-            new ProcessRunResult(0, "widgets\nmerchants\n"), // SHOW TABLES
-            new ProcessRunResult(0, ''), // routine list (empty)
-            new ProcessRunResult(0, ''), // DROP TABLE
-            new ProcessRunResult(0, ''), // restore pipe
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
-
-        $this->assertCount(6, $runner->calls);
-        $this->assertContains('SHOW FULL TABLES', $runner->calls[2]['command']);
-        $dropCommand = $runner->calls[4]['command'];
-        // Command shape is [...mysqlCommand, '--execute', $dropStatement, $database]
-        // — the drop statement is the second-to-last element, not the last
-        // (which is the trailing database name).
-        $dropStatement = $dropCommand[count($dropCommand) - 2];
-        $this->assertStringContainsString('DROP TABLE', $dropStatement);
-        $this->assertStringContainsString('`widgets`', $dropStatement);
-        $this->assertStringContainsString('`merchants`', $dropStatement);
-        $this->assertStringContainsString('FOREIGN_KEY_CHECKS=0', $dropStatement);
+        $this->assertSame(['drop-tables', 'import'], array_slice($runner->kinds(), -2));
+        $statement = $runner->sql('drop-tables');
+        $this->assertStringContainsString('DROP TABLE IF EXISTS `widgets`, `merchants`', $statement);
+        $this->assertStringContainsString('FOREIGN_KEY_CHECKS=0', $statement);
     }
 
     public function test_drops_views_as_well_as_tables_before_restoring(): void
     {
-        // N2: SHOW FULL TABLES distinguishes base tables from views via a
-        // second, tab-separated column — a view left behind by a
-        // since-rolled-back migration would otherwise survive restore and
-        // block a later, corrected patch from recreating it.
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        // N2: a view left behind by a since-rolled-back migration would
+        // otherwise survive restore and block a corrected patch.
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\tBASE TABLE\nactive_widgets\tVIEW\n")]);
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"), // content sniff
-            new ProcessRunResult(0, "widgets\tBASE TABLE\nactive_widgets\tVIEW\n"), // SHOW FULL TABLES
-            new ProcessRunResult(0, ''), // routine list (empty)
-            new ProcessRunResult(0, ''), // DROP
-            new ProcessRunResult(0, ''), // restore pipe
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
-
-        $this->assertCount(6, $runner->calls);
-        $dropCommand = $runner->calls[4]['command'];
-        $dropStatement = $dropCommand[count($dropCommand) - 2];
-        $this->assertStringContainsString('DROP VIEW IF EXISTS', $dropStatement);
-        $this->assertStringContainsString('`active_widgets`', $dropStatement);
-        $this->assertStringContainsString('DROP TABLE IF EXISTS', $dropStatement);
-        $this->assertStringContainsString('`widgets`', $dropStatement);
-        // The view must not be dropped via DROP TABLE, nor the table via DROP VIEW.
-        $this->assertStringNotContainsString('DROP TABLE IF EXISTS `active_widgets`', $dropStatement);
-        $this->assertStringNotContainsString('DROP VIEW IF EXISTS `widgets`', $dropStatement);
+        $statement = $runner->sql('drop-tables');
+        $this->assertStringContainsString('DROP VIEW IF EXISTS `active_widgets`;', $statement);
+        $this->assertStringContainsString('DROP TABLE IF EXISTS `widgets`;', $statement);
     }
 
-    public function test_drops_stored_procedures_and_functions_before_restoring(): void
+    public function test_drops_only_the_routines_and_events_created_after_the_dump(): void
     {
-        // Minor finding #5 (round 4): same class of gap as N2's views, one
-        // level further — a stored procedure/function left behind by a
-        // since-rolled-back migration would otherwise survive restore.
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
-
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"), // content sniff
-            new ProcessRunResult(0, ''), // SHOW FULL TABLES: no tables/views
-            new ProcessRunResult(0, "calc_interest\tPROCEDURE\nget_total\tFUNCTION\n"), // routine list
-            new ProcessRunResult(0, ''), // DROP
-            new ProcessRunResult(0, ''), // restore pipe
+        $old = ['ROUTINE', 'PROCEDURE', 'old_proc', self::OLD, self::OLD, 'root@localhost', true];
+        $invisible = ['ROUTINE', 'PROCEDURE', 'invisible_at_dump_time', self::OLD, self::OLD, 'root@localhost', true];
+        $replaced = fn (string $changed) => ['ROUTINE', 'PROCEDURE', 'replaced_since', $changed, $changed, 'root@localhost', true];
+        $file = $this->dumpFile($this->inventory([$old, $replaced(self::OLD)])->toDumpComment().FakeDatabaseRunner::DUMP);
+        $runner = $this->fakeRunner([
+            'tables' => FakeDatabaseRunner::ok("widgets\n"),
+            'inventory' => FakeDatabaseRunner::inventory([
+                $old,
+                $invisible,
+                $replaced(self::NEW), // the import itself puts the original back
+                ['ROUTINE', 'PROCEDURE', 'calc_interest', self::NEW, self::NEW, 'root@localhost', true],
+                ['ROUTINE', 'FUNCTION', 'get`total', self::NEW, self::NEW, 'root@localhost', true],
+                ['EVENT', '', 'nightly', self::NEW, self::NEW, 'root@localhost', true],
+            ]),
         ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
-        $this->assertCount(6, $runner->calls);
-        $dropCommand = $runner->calls[4]['command'];
-        $dropStatement = $dropCommand[count($dropCommand) - 2];
-        $this->assertStringContainsString('DROP PROCEDURE IF EXISTS', $dropStatement);
-        $this->assertStringContainsString('`calc_interest`', $dropStatement);
-        $this->assertStringContainsString('DROP FUNCTION IF EXISTS', $dropStatement);
-        $this->assertStringContainsString('`get_total`', $dropStatement);
-        // Neither must be dropped via the other's DDL verb.
-        $this->assertStringNotContainsString('DROP FUNCTION IF EXISTS `calc_interest`', $dropStatement);
-        $this->assertStringNotContainsString('DROP PROCEDURE IF EXISTS `get_total`', $dropStatement);
+        $this->assertSame(
+            'DROP PROCEDURE IF EXISTS `calc_interest`; DROP FUNCTION IF EXISTS `get``total`; DROP EVENT IF EXISTS `nightly`;',
+            $runner->sql('drop-programs'),
+        );
     }
 
     public function test_refuses_to_restore_when_decompressed_content_does_not_look_like_a_sql_dump(): void
     {
-        // Minor finding #1 (round 4): a file renamed to "*.sql.gz" that's
-        // actually something else entirely (or just empty) still passes the
-        // N3 filename check and `gunzip -t` (both are simply gzip streams) —
-        // the decompressed-content sniff is the only thing left to catch it,
-        // BEFORE anything in the database is touched.
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('not sql at all, just some random text'));
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner(['head' => FakeDatabaseRunner::ok('not sql at all, just some random text')]);
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t succeeds — it's a valid gzip stream
-            new ProcessRunResult(0, 'not sql at all, just some random text'), // content sniff: not SQL-shaped
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
-
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])
+        $this->artisan('master:backup-restore', ['file' => $file])
             ->assertExitCode(1)
             ->expectsOutputToContain('does not look like a SQL dump');
 
-        // Rejected right after the sniff — never reached SHOW TABLES, the
-        // routine list, DROP, or the restore pipe.
-        $this->assertCount(2, $runner->calls);
+        $this->assertSame(['integrity', 'head'], $runner->kinds());
     }
 
     public function test_refuses_to_restore_an_empty_decompressed_dump(): void
     {
-        // Minor finding #1 (round 4): a genuinely empty dump (e.g. a
-        // mysqldump invocation that silently produced nothing) must not be
-        // treated as a successful, if vacuous, restore.
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode(''));
+        $file = $this->dumpFile('');
+        $runner = $this->fakeRunner(['head' => FakeDatabaseRunner::ok()]);
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t succeeds
-            new ProcessRunResult(0, ''), // content sniff: empty
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
-
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])
+        $this->artisan('master:backup-restore', ['file' => $file])
             ->assertExitCode(1)
             ->expectsOutputToContain('does not look like a SQL dump');
 
-        $this->assertCount(2, $runner->calls);
+        $this->assertSame(['integrity', 'head'], $runner->kinds());
     }
 
     public function test_refuses_to_restore_a_file_snapshot_tar_gz_instead_of_a_database_dump(): void
@@ -310,8 +179,7 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/patch-file-snapshot-2026_12_23_000000.tar.gz', gzencode('not actually a sql dump'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'patch-file-snapshot-2026_12_23_000000.tar.gz'])
             ->assertExitCode(1)
@@ -329,8 +197,7 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/something.tar.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'something.tar.gz'])->assertExitCode(1);
 
@@ -339,45 +206,25 @@ class BackupRestoreTest extends TestCase
 
     public function test_skips_the_drop_step_when_no_tables_currently_exist(): void
     {
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner();
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"), // content sniff
-            new ProcessRunResult(0, ''), // SHOW TABLES: empty output
-            new ProcessRunResult(0, ''), // routine list: empty output
-            new ProcessRunResult(0, ''), // restore pipe
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
-
-        // No DROP call was made at all — only integrity, sniff, SHOW TABLES,
-        // routine list, and the restore pipe.
-        $this->assertCount(5, $runner->calls);
+        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'import'], $runner->kinds());
     }
 
     public function test_fails_when_enumerating_existing_tables_fails(): void
     {
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        foreach (['tables', 'inventory', 'grants'] as $kind) {
+            $file = $this->dumpFile();
+            $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\n"), $kind => FakeDatabaseRunner::failure('ERROR 2002')]);
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''), // gunzip -t
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"), // content sniff
-            new ProcessRunResult(1, '', 'ERROR 2002'), // SHOW TABLES fails
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+            $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(1);
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
-
-        // The restore pipe must never run once table enumeration has failed.
-        $this->assertCount(3, $runner->calls);
+            // Nothing may be dropped or imported once enumeration has failed.
+            $this->assertSame($kind, last($runner->kinds()));
+        }
     }
 
     public function test_rejects_a_filename_that_escapes_the_backup_directory(): void
@@ -386,7 +233,7 @@ class BackupRestoreTest extends TestCase
         config(['master.backup.path' => $dir]);
         mkdir($dir, 0755, true);
 
-        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(0, ''));
+        $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => '../../etc/passwd'])->assertExitCode(1);
     }
@@ -404,7 +251,7 @@ class BackupRestoreTest extends TestCase
         file_put_contents($evilDir.'/secret.sql.gz', gzencode('SELECT 1;'));
 
         config(['master.backup.path' => $dir]);
-        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(0, ''));
+        $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => '../'.basename($evilDir).'/secret.sql.gz'])->assertExitCode(1);
     }
@@ -415,7 +262,7 @@ class BackupRestoreTest extends TestCase
         config(['master.backup.path' => $dir]);
         mkdir($dir, 0755, true);
 
-        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(0, ''));
+        $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'does-not-exist.sql.gz'])->assertExitCode(1);
     }
@@ -428,10 +275,7 @@ class BackupRestoreTest extends TestCase
         // Not a real gzip stream at all — stands in for a truncated/corrupt file.
         file_put_contents($dir.'/corrupt.sql.gz', 'definitely not a gzip stream');
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(1, '', 'gzip: corrupt.sql.gz: not in gzip format'),
-        ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner(['integrity' => FakeDatabaseRunner::failure('gzip: corrupt.sql.gz: not in gzip format')]);
 
         $this->artisan('master:backup-restore', ['file' => 'corrupt.sql.gz'])->assertExitCode(1);
 
@@ -456,12 +300,11 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
 
-        $shell = $runner->lastCommand[2];
+        $shell = $runner->call('import')['command'][2];
         $this->assertStringContainsString('--port', $shell);
         $this->assertStringContainsString('3307', $shell);
     }
@@ -479,12 +322,11 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
 
-        $shell = $runner->lastCommand[2];
+        $shell = $runner->call('import')['command'][2];
         $this->assertStringContainsString('--socket', $shell);
         $this->assertStringContainsString('/tmp/tenant-mysql.sock', $shell);
         $this->assertStringNotContainsString('--host', $shell);
@@ -502,14 +344,12 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
 
-        // The SHOW FULL TABLES call (every mysql invocation carries the
-        // same --init-command).
-        $listCommand = $runner->calls[2]['command'];
+        // Every mysql invocation carries the same --init-command.
+        $listCommand = $runner->call('tables')['command'];
         $this->assertContains('--init-command', $listCommand);
         $this->assertContains('SET SESSION lock_wait_timeout=5', $listCommand);
     }
@@ -522,12 +362,11 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
 
-        $listCommand = $runner->calls[2]['command'];
+        $listCommand = $runner->call('tables')['command'];
         $this->assertContains('SET SESSION lock_wait_timeout=2', $listCommand);
     }
 
@@ -539,8 +378,7 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
 
@@ -557,8 +395,7 @@ class BackupRestoreTest extends TestCase
         $lock = fopen($dir.'/.lock', 'c');
         flock($lock, LOCK_EX);
 
-        $runner = $this->fakeRunner(0, '');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $runner = $this->fakeRunner();
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
 
@@ -570,22 +407,116 @@ class BackupRestoreTest extends TestCase
 
     public function test_logs_an_error_when_the_restore_pipe_fails(): void
     {
-        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
-        config(['master.backup.path' => $dir]);
-        mkdir($dir, 0755, true);
-        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+        $file = $this->dumpFile();
+        $this->fakeRunner(['import' => FakeDatabaseRunner::failure('ERROR 1045 (28000): Access denied')]);
+        Log::shouldReceive('error')->once()->withArgs(fn (string $message) => str_contains($message, 'ERROR 1045 (28000): Access denied'));
 
-        $runner = $this->fakeRunnerQueue([
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(0, "-- MySQL dump 10.19\n"),
-            new ProcessRunResult(0, "widgets\n"),
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(0, ''),
-            new ProcessRunResult(1, '', 'ERROR 1045 (28000): Access denied'),
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(1);
+    }
+
+    public function test_refuses_a_dump_without_the_completion_marker_before_touching_the_database(): void
+    {
+        foreach (["-- MySQL dump 10.19\n", "-- MySQL dump 10.19\nINSERT INTO t VALUES ('-- Dump completed on 2026-12-23');\nCREATE TAB"] as $truncated) {
+            $file = $this->dumpFile($truncated);
+            $runner = $this->fakeRunner(['tail' => FakeDatabaseRunner::ok($truncated)]);
+
+            $this->artisan('master:backup-restore', ['file' => $file])
+                ->assertExitCode(1)
+                ->expectsOutputToContain('the dump is incomplete');
+
+            $this->assertSame(['integrity', 'head', 'tail'], $runner->kinds());
+        }
+    }
+
+    /**
+     * Error 1370 used to strike after the tables were already gone. The
+     * refusable drop now runs first, so its failure leaves every table alone.
+     */
+    public function test_a_refused_routine_drop_happens_before_any_table_is_dropped(): void
+    {
+        $file = $this->dumpFile($this->inventory([])->toDumpComment().FakeDatabaseRunner::DUMP);
+        $runner = $this->fakeRunner([
+            'tables' => FakeDatabaseRunner::ok("widgets\n"),
+            'inventory' => FakeDatabaseRunner::inventory([['ROUTINE', 'PROCEDURE', 'later', self::NEW, self::NEW, 'root@localhost', true]]),
+            'drop-programs' => FakeDatabaseRunner::failure('ERROR 1370 (42000): alter routine command denied'),
         ]);
-        $this->app->instance(ProcessRunnerContract::class, $runner);
-        Log::shouldReceive('error')->once();
 
-        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
+        $this->artisan('master:backup-restore', ['file' => $file])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('no table or view was dropped');
+
+        $this->assertSame('drop-programs', last($runner->kinds()));
+        $this->assertNotContains('drop-tables', $runner->kinds());
+    }
+
+    /** MariaDB's client echoes the failing INSERT; an access error must stay readable. */
+    public function test_a_failed_import_reports_the_server_error_without_customer_rows(): void
+    {
+        $echo = "--------------\nINSERT INTO customers VALUES ('CUSTOMER')\n--------------\n\n";
+        $cases = [
+            "ERROR 1062 (23000) at line 9: Duplicate entry 'CUSTOMER' for key 'PRIMARY'" => 'ERROR 1062 (23000) at line 9',
+            "ERROR 1064 (42000) at line 9: You have an error near 'CUSTOMER' at line 1" => 'ERROR 1064 (42000) at line 9',
+            'ERROR 1044 (42000) at line 9: Access denied to database bank' => 'Access denied to database bank',
+            'client killed' => 'withheld',
+        ];
+
+        foreach ($cases as $error => $expected) {
+            $file = $this->dumpFile();
+            $this->fakeRunner(['import' => FakeDatabaseRunner::failure($echo.$error, "stdout CUSTOMER")]);
+
+            $this->artisan('master:backup-restore', ['file' => $file])
+                ->assertExitCode(1)
+                ->expectsOutputToContain($expected)
+                ->doesntExpectOutputToContain('CUSTOMER');
+        }
+    }
+
+    public function test_leaves_every_routine_alone_when_the_dump_carries_no_inventory(): void
+    {
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner([
+            'inventory' => FakeDatabaseRunner::inventory([['ROUTINE', 'PROCEDURE', 'some_proc', self::NEW, self::NEW, 'root@localhost', true]]),
+        ]);
+
+        $this->artisan('master:backup-restore', ['file' => $file])
+            ->assertExitCode(0)
+            ->expectsOutputToContain('some_proc');
+
+        $this->assertNotContains('drop-programs', $runner->kinds());
+    }
+
+    /** Finding 2: the discrete fields lose to `url`, exactly as they do in Laravel. */
+    public function test_restores_into_the_database_named_by_the_url(): void
+    {
+        config(['database.connections.tenant' => [
+            'driver' => 'mysql', 'url' => 'mysql://url_user:url%2Fpass@10.0.0.9:3310/url_database',
+            'host' => '127.0.0.1', 'port' => 3306, 'database' => 'bank_demo', 'username' => 'root', 'password' => 'secret',
+        ]]);
+        $file = $this->dumpFile();
+        $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\n")]);
+
+        $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
+
+        foreach (['tables', 'inventory', 'grants', 'drop-tables', 'import'] as $kind) {
+            $call = $runner->call($kind);
+            $command = implode(' ', $call['command']);
+
+            foreach (['10.0.0.9', '3310', 'url_user', 'url_database'] as $expected) {
+                $this->assertStringContainsString($expected, $command, $kind);
+            }
+
+            $this->assertStringNotContainsString('bank_demo', $command, $kind);
+            $this->assertSame('url/pass', $call['env']['MYSQL_PWD'], $kind);
+        }
+    }
+
+    public function test_an_error_message_containing_console_tags_is_printed_literally(): void
+    {
+        $file = $this->dumpFile();
+        $this->fakeRunner(['tables' => FakeDatabaseRunner::failure('bad </info><error>tag</error>')]);
+
+        $this->artisan('master:backup-restore', ['file' => $file])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('bad </info><error>tag</error>');
     }
 }

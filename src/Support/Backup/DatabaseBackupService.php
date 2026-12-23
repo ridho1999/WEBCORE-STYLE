@@ -3,14 +3,19 @@
 namespace CoreBank\Master\Support\Backup;
 
 use CoreBank\Master\Core\BankConfig;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Throwable;
 
 /**
- * Pure extract-method of what used to run AFTER lock acquisition inside
- * BackupDatabase::handle() — no behavior change from that extraction alone.
- * Lock acquisition/release stays the caller's responsibility (BackupDatabase
- * itself, or PatchApply, which holds one shared lock across the whole patch
- * operation instead of taking and releasing this same lock a second time).
+ * Writes the tenant database to a gzipped dump. Lock acquisition/release is
+ * the caller's responsibility (BackupDatabase itself, or PatchApply, which
+ * holds one shared lock across the whole patch operation).
+ *
+ * Dump and restore are ONE contract: DatabaseRestoreService only removes what
+ * the dump can bring back or what did not exist yet. Every dump therefore
+ * starts with a SchemaInventory of what existed, and of whether the dump
+ * itself recreates the routines and events in it.
  */
 class DatabaseBackupService
 {
@@ -24,25 +29,30 @@ class DatabaseBackupService
     public function backup(): string
     {
         $path = rtrim(config('master.backup.path'), DIRECTORY_SEPARATOR);
-        $connection = config('database.connections.tenant');
+        $connection = DatabaseConnectionResolver::tenant();
+        $client = new DatabaseClient($this->runner, $connection);
+        $inventory = $this->takeInventory($client);
 
-        // Fail loudly instead of silently falling back to root@127.0.0.1
-        // with an empty database name — that would "succeed" against the
-        // wrong (or no) database.
-        if ($connection === null || empty($connection['database'])) {
-            throw new RuntimeException('the tenant database connection is not configured');
-        }
-
-        $command = $this->mysqldumpCommand($connection);
-
-        // Password via MYSQL_PWD env var, never a CLI argument — a CLI arg is
-        // visible to any other process on the host via `ps`.
-        $result = $this->runner->run($command, ['MYSQL_PWD' => $connection['password'] ?? '']);
+        $result = $this->runner->run(
+            $this->mysqldumpCommand($client, $connection['database'], $inventory),
+            $client->environment(),
+        );
 
         if (! $result->successful()) {
             throw new RuntimeException(
                 'mysqldump exited with a non-zero status; no backup file was written ('.$this->describeProcessFailure($result).')'
             );
+        }
+
+        // A process that exited 0 but was killed mid-write, or ran against
+        // wrong credentials and produced nothing, must still be caught: a file
+        // that restore would refuse is not a backup.
+        if ($result->output === '') {
+            throw new RuntimeException('mysqldump produced an empty dump; no backup file was written');
+        }
+
+        if (! SqlDump::isComplete(substr($result->output, -SqlDump::TAIL_BYTES))) {
+            throw new RuntimeException('mysqldump produced an incomplete dump (no "Dump completed" marker); no backup file was written');
         }
 
         $file = $path.'/'.app(BankConfig::class)->code().'-'.now()->format('Y_m_d_His').'.sql.gz';
@@ -53,19 +63,18 @@ class DatabaseBackupService
         $previousUmask = umask(0077);
 
         try {
-            file_put_contents($file, gzencode($result->output));
+            // Two gzip members in one file is standard gzip, and avoids
+            // holding a second, concatenated copy of the whole dump in memory.
+            $written = $this->write($file, gzencode($inventory?->toDumpComment() ?? ''), 0)
+                && $this->write($file, gzencode($result->output), FILE_APPEND);
         } finally {
             umask($previousUmask);
         }
 
-        // Check the raw dump content (not just the gzipped file's byte count —
-        // gzencode('') is itself a few non-zero bytes of gzip header) so a
-        // process that exited 0 but was killed mid-write, or ran against wrong
-        // credentials and produced nothing, is still caught as a failure.
-        if ($result->output === '' || filesize($file) === 0) {
+        if (! $written) {
             @unlink($file);
 
-            throw new RuntimeException('mysqldump produced an empty dump; no backup file was kept');
+            throw new RuntimeException('the backup file could not be written completely (disk full?); no backup file was kept');
         }
 
         $this->sweepRetention($path, $file);
@@ -73,42 +82,105 @@ class DatabaseBackupService
         return $file;
     }
 
-    /**
-     * Build the mysqldump argv, branching on whichever connection method the
-     * tenant connection actually configures: a unix socket, or a host (with
-     * an optional port) — the two are mutually exclusive, standard MySQL CLI
-     * connection methods, so we never send both.
-     */
-    private function mysqldumpCommand(array $connection): array
+    private function write(string $file, string $contents, int $flags): bool
     {
-        $command = [config('master.backup.mysqldump_path')];
+        return @file_put_contents($file, $contents, $flags) === strlen($contents);
+    }
 
-        if (! empty($connection['unix_socket'])) {
-            $command[] = '--socket';
-            $command[] = $connection['unix_socket'];
-        } else {
-            $command[] = '--host';
-            $command[] = $connection['host'] ?? '127.0.0.1';
+    /**
+     * Records what exists, and decides whether this account can dump AND
+     * recreate the routines and events.
+     *
+     * Requesting them unconditionally would break the backup itself: mysqldump
+     * exits non-zero on the first routine whose body the account may not read
+     * (even with ALL PRIVILEGES on the database, when someone else defined
+     * it), and on --events without the EVENT privilege. And a dump that
+     * contains one the account may not recreate aborts halfway through the
+     * import. Such objects are left out and, because the inventory says so,
+     * left untouched by a restore.
+     *
+     * Never throws: a missing `mysql` client must not cost the daily backup.
+     */
+    private function takeInventory(DatabaseClient $client): ?SchemaInventory
+    {
+        try {
+            $inventory = $client->inventory();
+            $grants = $client->grants();
+            $eventsVisible = $client->execute('SHOW EVENTS')->successful();
+        } catch (Throwable $e) {
+            $this->warn('Database backup does not include stored routines or events: '.$e->getMessage());
 
-            if (! empty($connection['port'])) {
-                $command[] = '--port';
-                $command[] = (string) $connection['port'];
+            return null;
+        }
+
+        $routines = $inventory->objects('ROUTINE');
+        $events = $inventory->objects('EVENT');
+
+        $captured = $inventory->withCaptured(
+            routines: $routines === [] || (
+                ! in_array(false, array_column($routines, 'readable'), true)
+                && $grants->allows('CREATE ROUTINE') === true
+                && $grants->allows('ALTER ROUTINE') === true
+                && $this->canRecreateDefiners($routines, $inventory, $grants)
+                && (! $inventory->binlogRestrictsCreators
+                    || ! in_array('FUNCTION', array_column($routines, 'type'), true)
+                    || $grants->allowsGlobally('SUPER') === true)
+            ),
+            events: $eventsVisible && ($events === [] || $this->canRecreateDefiners($events, $inventory, $grants)),
+        );
+
+        foreach (['ROUTINE' => $routines, 'EVENT' => $events] as $kind => $objects) {
+            if ($objects !== [] && ! $captured->isCaptured($kind)) {
+                $this->warn(sprintf(
+                    'Database backup does not include existing stored %ss (%s): the database account may not read or recreate them.',
+                    strtolower($kind),
+                    implode(', ', array_column($objects, 'name')),
+                ));
             }
         }
 
-        $command[] = '--user';
-        $command[] = $connection['username'] ?? 'root';
+        return $captured;
+    }
 
-        // Consistent non-locking snapshot: without --single-transaction, mysqldump
-        // takes table locks on non-InnoDB-aware dumps, which is unacceptable
-        // against the architecture spec's millions-of-rows tenant tables.
-        // --quick streams rows instead of buffering the whole result set in memory.
-        $command[] = '--single-transaction';
-        $command[] = '--quick';
+    private function canRecreateDefiners(array $objects, SchemaInventory $inventory, DatabaseGrants $grants): bool
+    {
+        return array_diff(array_column($objects, 'definer'), [$inventory->user]) === []
+            || $grants->allowsForeignDefiner($inventory->protectsSystemUsers) === true;
+    }
 
-        $command[] = $connection['database'];
+    private function mysqldumpCommand(DatabaseClient $client, string $database, ?SchemaInventory $inventory): array
+    {
+        return [
+            config('master.backup.mysqldump_path'),
+            ...$client->connectionArguments(),
 
-        return $command;
+            // Consistent non-locking snapshot: without --single-transaction, mysqldump
+            // takes table locks on non-InnoDB-aware dumps, which is unacceptable
+            // against the architecture spec's millions-of-rows tenant tables.
+            // --quick streams rows instead of buffering the whole result set in memory.
+            '--single-transaction',
+            '--quick',
+
+            // Stated explicitly so an option file on the host cannot turn them
+            // around: the completion marker is a comment, and restore relies
+            // on triggers, routines and events being present or absent exactly
+            // as the inventory says.
+            '--comments',
+            '--triggers',
+            $inventory?->routinesCaptured ? '--routines' : '--skip-routines',
+            $inventory?->eventsCaptured ? '--events' : '--skip-events',
+
+            $database,
+        ];
+    }
+
+    private function warn(string $message): void
+    {
+        try {
+            Log::warning($message);
+        } catch (Throwable) {
+            // A broken log sink must never cost the backup.
+        }
     }
 
     /**
@@ -116,12 +188,9 @@ class DatabaseBackupService
      * exception message — the operator debugging a failed backup otherwise
      * has nothing to diagnose the actual root cause from.
      *
-     * New Important finding (round 4): deliberately NEVER falls back to
-     * stdout here, unlike DatabaseRestoreService's equivalent helper —
-     * mysqldump's stdout IS the dump itself (real customer rows). A wrapper
-     * script around mysqldump that fails with empty stderr would otherwise
-     * leak real customer data into both console output and laravel.log.
-     * Only stderr (or a fixed, generic fallback) is ever surfaced.
+     * Deliberately NEVER falls back to stdout: mysqldump's stdout IS the dump
+     * itself (real customer rows), and this text reaches both console output
+     * and laravel.log.
      */
     private function describeProcessFailure(ProcessRunResult $result): string
     {

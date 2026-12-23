@@ -78,6 +78,38 @@ atau yang tidak ada. Command ini **sengaja tidak dijadwalkan** di Scheduler —
 restore bersifat destruktif (menimpa data tenant saat ini) dan hanya boleh
 dipicu manual oleh operator.
 
+### Apa yang ikut di-backup, dan privilege yang dibutuhkan
+
+Backup dan restore adalah **satu kontrak**: restore hanya menghapus objek yang
+bisa dibuat ulang dari dump, atau yang terbukti dibuat setelah dump diambil.
+
+- **Tabel, view, trigger** selalu ikut di dump, dan selalu di-drop lalu dibuat
+  ulang saat restore.
+- **Stored procedure/function dan event** ikut di dump hanya kalau akun database
+  boleh membaca *dan* membuatnya ulang (`CREATE ROUTINE` + `ALTER ROUTINE`,
+  `EVENT`, dan — kalau `DEFINER`-nya akun lain — `SUPER`/`SET USER`; di MySQL 8
+  juga `SYSTEM_USER`). Kalau tidak, backup tetap jalan, objek itu dicatat di log
+  sebagai tidak ikut, dan restore **tidak menyentuhnya**.
+- Dump dari versi lama package ini tidak mencatat routine/event, jadi restore
+  dump tersebut membiarkan semua routine/event yang ada.
+
+Sebelum men-drop apa pun, `master:backup-restore` menolak (exit code `1`) dump
+yang tidak diakhiri marker `-- Dump completed`, dan akun yang pasti gagal
+mengimpornya: butuh `CREATE`, `DROP`, `ALTER`, `INSERT`, `LOCK TABLES`, plus
+`CREATE VIEW`/`TRIGGER` dan hak atas `DEFINER` sesuai isi dump.
+`master:patch-apply` menjalankan pemeriksaan yang sama **sebelum** menulis file
+atau menjalankan migration, sehingga patch yang tidak mungkin di-rollback
+ditolak sejak awal.
+
+Akun tanpa privilege `TRIGGER` tidak bisa melihat trigger sama sekali: trigger
+yang ada tidak ikut di dump dan **hilang** saat restore. Kedua command memberi
+peringatan; berikan privilege `TRIGGER` ke akun tersebut kalau database memakai
+trigger.
+
+Koneksi `tenant` di-resolve persis seperti Laravel (termasuk key `url` dan
+`read`/`write`). Koneksi dengan lebih dari satu write host ditolak, karena
+backup dan migration tidak bisa dijamin memakai host yang sama.
+
 ## Crash reporting — wiring Sentry (opsional)
 
 Package ini menyediakan `CoreBank\Master\Support\CrashReporter\CrashReporterContract`

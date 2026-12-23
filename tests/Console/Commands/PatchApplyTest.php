@@ -3,9 +3,8 @@
 namespace CoreBank\Master\Tests\Console\Commands;
 
 use CoreBank\Master\Support\Backup\ProcessRunnerContract;
-use CoreBank\Master\Support\Backup\ProcessRunResult;
-use CoreBank\Master\Support\Backup\SymfonyProcessRunner;
 use CoreBank\Master\Support\Patch\InstalledMasterVersion;
+use CoreBank\Master\Tests\Support\Backup\FakeDatabaseRunner;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
@@ -30,6 +29,10 @@ class PatchApplyTest extends TestCase
         // mysqldump/mysql CLI argv from this config — argv the fake
         // ProcessRunnerContract in these tests intercepts regardless of
         // content.
+        // The default lives in shared storage: a test that unexpectedly
+        // succeeds would make every later test see the wrong version.
+        $app['config']->set('master.patch.version_file', sys_get_temp_dir().'/patch-apply-version-'.uniqid('', true));
+
         $app['config']->set('database.connections.tenant', [
             'driver' => 'sqlite',
             'database' => ':memory:',
@@ -80,183 +83,37 @@ class PatchApplyTest extends TestCase
     }
 
     /**
-     * mysqldump/mysql/gunzip genuinely aren't available/configured in this
-     * sandbox, so the fake stands in for them (exactly like
-     * BackupDatabaseTest/BackupRestoreTest) — but master:patch-apply ALSO
-     * shells out to the real `tar` binary for its own file-snapshot/restore
-     * step, through this SAME bound ProcessRunnerContract instance.
-     * Delegating any non-database command to a real SymfonyProcessRunner lets
-     * the tar step genuinely run (required for the rollback tests' byte-level
-     * assertions), while still faking the database commands.
+     * Fakes the database clients; `tar` really runs, which is what makes the
+     * rollback tests' byte-level assertions meaningful.
+     *
+     * @param  array  $answers  see FakeDatabaseRunner
      */
-    private function fakeRunner(int $dbExitCode, string $dbOutput): ProcessRunnerContract
+    private function fakeRunner(array $answers = []): FakeDatabaseRunner
     {
-        return new class($dbExitCode, $dbOutput) implements ProcessRunnerContract
-        {
-            public array $calls = [];
-
-            private SymfonyProcessRunner $real;
-
-            public function __construct(private readonly int $dbExitCode, private readonly string $dbOutput)
-            {
-                $this->real = new SymfonyProcessRunner();
-            }
-
-            public function run(array $command, array $env = []): ProcessRunResult
-            {
-                $this->calls[] = ['command' => $command, 'env' => $env];
-
-                // Round 4 (minor #1): DatabaseRestoreService now sniffs a
-                // decompressed content prefix before touching the database —
-                // via `bash -c 'gunzip -c FILE | head -c 4096'`, which does
-                // NOT contain "mysql" and so is NOT matched by
-                // isDatabaseCommand() below, meaning it would otherwise fall
-                // through to the REAL runner and decompress the real backup
-                // file on disk (written earlier from this very $dbOutput by
-                // the real DatabaseBackupService — which is not itself
-                // SQL-dump-shaped, e.g. 'dump-data'), causing restore() to
-                // reject it as "not a SQL dump" regardless of $dbExitCode.
-                // Always satisfied here unconditionally, independent of
-                // whatever $dbOutput this test configured for its own
-                // assertions.
-                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
-                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
-                }
-
-                if ($this->isDatabaseCommand($command)) {
-                    return new ProcessRunResult($this->dbExitCode, $this->dbOutput);
-                }
-
-                return $this->real->run($command, $env);
-            }
-
-            private function isDatabaseCommand(array $command): bool
-            {
-                return in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
-                    || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
-            }
-        };
+        return new FakeDatabaseRunner($answers);
     }
 
     /**
-     * A runner that lets the INITIAL database backup succeed (so there is a
-     * real backup file and a real file snapshot to attempt a rollback with),
-     * but fails every database command after that (standing in for the
-     * rollback's own restore attempt failing) AND fails the tar extraction
-     * used to restore the file snapshot — i.e. both halves of rollback fail,
-     * so C1's "ROLLBACK INCOMPLETE" reporting can be proven honestly rather
-     * than vacuously (nothing having happened at all).
+     * The backup and every pre-flight check succeed, but both halves of the
+     * rollback itself fail — so C1's "ROLLBACK INCOMPLETE" reporting is proven
+     * honestly rather than vacuously.
      */
-    private function fakeRunnerFailingRollback(): ProcessRunnerContract
+    private function fakeRunnerFailingRollback(): FakeDatabaseRunner
     {
-        return new class implements ProcessRunnerContract
-        {
-            public array $calls = [];
-
-            private SymfonyProcessRunner $real;
-
-            private int $databaseCallCount = 0;
-
-            public function __construct()
-            {
-                $this->real = new SymfonyProcessRunner();
-            }
-
-            public function run(array $command, array $env = []): ProcessRunResult
-            {
-                $this->calls[] = ['command' => $command, 'env' => $env];
-
-                // Round 4 (minor #1): carved out separately, same reasoning
-                // as fakeRunner() above — the content-sniff command is not
-                // itself a "database command" under isDatabaseCommand()'s
-                // 'mysql'-only check, and must not consume a
-                // databaseCallCount slot or fall through to the real runner.
-                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
-                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
-                }
-
-                $isDatabaseCommand = in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
-                    || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
-
-                if ($isDatabaseCommand) {
-                    $this->databaseCallCount++;
-
-                    if ($this->databaseCallCount === 1) {
-                        return new ProcessRunResult(0, 'dump-data');
-                    }
-
-                    return new ProcessRunResult(1, '', 'simulated database restore failure');
-                }
-
-                if ($command[0] === 'tar' && ($command[1] ?? null) === '-xzf') {
-                    return new ProcessRunResult(1, '', 'simulated tar extraction failure');
-                }
-
-                return $this->real->run($command, $env);
-            }
-        };
+        return $this->fakeRunner([
+            'import' => FakeDatabaseRunner::failure('ERROR 2013 (HY000): simulated database restore failure'),
+            'tar-extract' => FakeDatabaseRunner::failure('simulated tar extraction failure'),
+        ]);
     }
 
-    /**
-     * I5 (round-3 fix): wraps fakeRunner()'s behavior, but additionally
-     * probes the SAME lock file — from a second, independent
-     * open-file-description, exactly as a genuinely external process
-     * attempting its own backup/restore/patch operation would — the instant
-     * the file-snapshot `tar -xzf` restore runs during rollback(). This is
-     * specifically what proves the lock is held CONTINUOUSLY THROUGH
-     * ROLLBACK, not just through the success path: a mutant that released
-     * the lock just before calling rollback() would make this probe
-     * successfully acquire a second lock (LOCK_WAS_FREE), failing the
-     * test — whereas the existing lock-continuity test (which never
-     * triggers a rollback at all) would stay green against that same
-     * mutant.
-     */
-    private function fakeRunnerProbingLockDuringRollback(string $lockPath, string $probeResultFile): ProcessRunnerContract
+    /** 'LOCK_WAS_HELD' or 'LOCK_WAS_FREE', as seen by an independent file handle. */
+    private function probeLock(string $lockPath): string
     {
-        return new class($lockPath, $probeResultFile) implements ProcessRunnerContract
-        {
-            public array $calls = [];
+        $probe = fopen($lockPath, 'c');
+        $acquired = flock($probe, LOCK_EX | LOCK_NB);
+        fclose($probe);
 
-            private SymfonyProcessRunner $real;
-
-            public function __construct(private readonly string $lockPath, private readonly string $probeResultFile)
-            {
-                $this->real = new SymfonyProcessRunner();
-            }
-
-            public function run(array $command, array $env = []): ProcessRunResult
-            {
-                $this->calls[] = ['command' => $command, 'env' => $env];
-
-                // Round 4 (minor #1): same content-sniff carve-out as the
-                // other fakes in this file.
-                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
-                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
-                }
-
-                $isDatabaseCommand = in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
-                    || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
-
-                if ($isDatabaseCommand) {
-                    return new ProcessRunResult(0, 'dump-data');
-                }
-
-                if ($command[0] === 'tar' && ($command[1] ?? null) === '-xzf') {
-                    $probe = fopen($this->lockPath, 'c');
-                    $gotLock = flock($probe, LOCK_EX | LOCK_NB);
-
-                    if ($gotLock) {
-                        flock($probe, LOCK_UN);
-                    }
-
-                    fclose($probe);
-
-                    file_put_contents($this->probeResultFile, $gotLock ? 'LOCK_WAS_FREE' : 'LOCK_WAS_HELD');
-                }
-
-                return $this->real->run($command, $env);
-            }
-        };
+        return $acquired ? 'LOCK_WAS_FREE' : 'LOCK_WAS_HELD';
     }
 
     public function test_patch_apply_refuses_on_version_mismatch_without_locking_or_backing_up(): void
@@ -281,7 +138,7 @@ class PatchApplyTest extends TestCase
         $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
         $zip = $this->makePatchZip(fromVersion: $installed, toVersion: '99.0.0');
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -299,7 +156,7 @@ class PatchApplyTest extends TestCase
         $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
         $zip = $this->makePatchZip(fromVersion: $installed, toVersion: '99.0.0', extraPayloadFiles: ['.env' => 'SECRET=1']);
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -319,7 +176,7 @@ class PatchApplyTest extends TestCase
             migrationPayload: ['server.pem' => 'SECRET-KEY-MATERIAL'],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])
@@ -345,7 +202,7 @@ class PatchApplyTest extends TestCase
             extraPayloadFiles: ['../escaped.php' => 'evil'],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -493,7 +350,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(0);
@@ -536,7 +393,7 @@ class PatchApplyTest extends TestCase
             extraPayloadFiles: ['src/Services/Foo.php' => '<?php // this content does not match the declared hash'],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -583,7 +440,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])
@@ -604,9 +461,8 @@ class PatchApplyTest extends TestCase
         $this->assertFileDoesNotExist($installRoot.'/database/migrations/9999_01_01_000001_broken_migration.php');
 
         // master:backup-restore's logic was invoked as part of rollback.
-        $commands = array_map(fn ($call) => $call['command'], $runner->calls);
         $this->assertTrue(
-            collect($commands)->contains(fn ($command) => $command[0] === 'mysql' || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'))),
+            in_array('import', $runner->kinds(), true),
         );
     }
 
@@ -711,7 +567,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(0);
@@ -788,7 +644,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])
@@ -799,18 +655,15 @@ class PatchApplyTest extends TestCase
         $this->assertFileDoesNotExist($installRoot.'/database/migrations/9999_01_01_000005_broken_second_migration.php');
 
         // Orchestration-level proof that rollback ran (restore service invoked).
-        $commands = array_map(fn ($call) => $call['command'], $runner->calls);
         $this->assertTrue(
-            collect($commands)->contains(fn ($command) => $command[0] === 'mysql' || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'))),
+            in_array('import', $runner->kinds(), true),
         );
     }
 
     /**
      * I5 (round-3 fix, C2 regression coverage): proves the lock is held
      * CONTINUOUSLY THROUGH THE ROLLBACK ITSELF, not merely through the
-     * success path — see fakeRunnerProbingLockDuringRollback()'s own
-     * docblock for why this specifically catches a mutant that the existing
-     * (success-path-only) lock-continuity test does not.
+     * success path.
      */
     public function test_patch_apply_holds_the_lock_continuously_through_rollback(): void
     {
@@ -851,7 +704,14 @@ class PatchApplyTest extends TestCase
         );
 
         $lockPath = rtrim($backupPath, '/').'/.lock';
-        $runner = $this->fakeRunnerProbingLockDuringRollback($lockPath, $probeResultFile);
+        // Probed while the file snapshot is being extracted, i.e. DURING
+        // rollback(): a mutant that releases the lock just before calling
+        // rollback() leaves the success-path lock test green, but not this one.
+        $runner = $this->fakeRunner(['tar-extract' => function () use ($lockPath, $probeResultFile) {
+            file_put_contents($probeResultFile, $this->probeLock($lockPath));
+
+            return FakeDatabaseRunner::ok();
+        }]);
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -888,7 +748,7 @@ class PatchApplyTest extends TestCase
             extraPayloadFiles: ['src/Services/Foo.php' => $updatedFoo],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         Log::shouldReceive('info')->andThrow(new \RuntimeException('simulated broken log sink'));
@@ -943,7 +803,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         Log::shouldReceive('error')->andThrow(new \RuntimeException('simulated broken log sink'));
@@ -979,7 +839,7 @@ class PatchApplyTest extends TestCase
             extraPayloadFiles: ['src/Services/Foo.php' => 'new content'],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])
@@ -1028,7 +888,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -1244,7 +1104,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         Log::spy();
@@ -1306,7 +1166,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         // Must not throw an uncaught InvalidArgumentException from the
@@ -1360,7 +1220,7 @@ class PatchApplyTest extends TestCase
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
+        $runner = $this->fakeRunner();
         $this->app->instance(ProcessRunnerContract::class, $runner);
 
         $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
@@ -1373,30 +1233,39 @@ class PatchApplyTest extends TestCase
     }
 
     /**
-     * Minor finding #3 (round 4): DB::purge() only purged ONE connection
-     * before this fix. Migrate now genuinely opens the separate 'tenant'
-     * sqlite connection (via the N5 --database=tenant redirect) IN ADDITION
-     * to the already-open default 'testbench' connection — both must be
-     * purged without blowing up, and the default connection must remain
-     * perfectly usable immediately afterward.
+     * The migration leaves a transaction open on a connection that is neither
+     * the default nor the one migrate targets. When the import starts, a
+     * second client must be able to write to that database; purging only the
+     * migrate connection leaves it locked.
      */
-    public function test_patch_apply_rollback_purges_multiple_open_connections_without_crashing(): void
+    public function test_rollback_releases_a_transaction_left_open_on_a_connection_migrate_did_not_use(): void
     {
         config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
         $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
         mkdir($installRoot, 0755, true);
         config(['master.patch.install_path' => $installRoot]);
 
-        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $database = sys_get_temp_dir().'/patch-apply-reporting-'.uniqid().'.sqlite';
+        touch($database);
+        config(['database.connections.reporting' => ['driver' => 'sqlite', 'database' => $database, 'prefix' => '']]);
+
+        $canWrite = function () use ($database): bool {
+            $other = new \PDO('sqlite:'.$database, options: [\PDO::ATTR_TIMEOUT => 0, \PDO::ATTR_ERRMODE => \PDO::ERRMODE_SILENT]);
+
+            return $other->exec('CREATE TABLE IF NOT EXISTS probe (id INTEGER)') !== false;
+        };
+        $this->app->instance('test.can-write', $canWrite);
+
         $zip = $this->makePatchZip(
-            fromVersion: $installed,
+            fromVersion: ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV'),
             toVersion: '99.0.0',
-            newMigrations: ['9999_01_01_000012_broken_for_multi_connection_purge_test.php'],
+            newMigrations: ['9999_01_01_000012_leaves_a_transaction_open.php'],
             migrationPayload: [
-                '9999_01_01_000012_broken_for_multi_connection_purge_test.php' => <<<'PHP'
+                '9999_01_01_000012_leaves_a_transaction_open.php' => <<<'PHP'
                 <?php
 
                 use Illuminate\Database\Migrations\Migration;
+                use Illuminate\Support\Facades\DB;
 
                 return new class extends Migration
                 {
@@ -1404,22 +1273,114 @@ class PatchApplyTest extends TestCase
 
                     public function up(): void
                     {
-                        throw new RuntimeException('simulated failure to force rollback for the multi-connection purge test');
+                        DB::connection('reporting')->beginTransaction();
+                        DB::connection('reporting')->statement('CREATE TABLE uncommitted (id INTEGER)');
+                        app()->instance('test.writable-during-migration', app('test.can-write')());
+
+                        throw new RuntimeException('forced failure with a transaction still open');
                     }
                 };
                 PHP,
             ],
         );
 
-        $runner = $this->fakeRunner(0, 'dump-data');
-        $this->app->instance(ProcessRunnerContract::class, $runner);
+        $writableDuringImport = null;
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(['import' => function () use ($canWrite, &$writableDuringImport) {
+            $writableDuringImport = $canWrite();
+
+            return FakeDatabaseRunner::ok();
+        }]));
 
         $this->artisan('master:patch-apply', ['path' => $zip])
             ->assertExitCode(1)
             ->expectsOutputToContain('Rollback succeeded');
 
-        // The default connection (purged along with 'tenant' during
-        // rollback) must still be perfectly usable afterward.
-        $this->assertSame(1, (int) \Illuminate\Support\Facades\DB::connection('testbench')->select('SELECT 1 AS one')[0]->one);
+        $this->assertFalse($this->app->make('test.writable-during-migration'), 'the migration must really hold a lock, or this test proves nothing');
+        $this->assertTrue($writableDuringImport, 'the transaction was still open when the restore ran');
+    }
+
+    /** Finding 5: text from outside, printed before rollback() is ever reached. */
+    public function test_console_tags_in_failure_messages_outside_rollback_are_printed_literally(): void
+    {
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        file_put_contents($installRoot.'/Foo.php', 'old');
+        config(['master.patch.install_path' => $installRoot]);
+        $tags = 'bad </info><error>tag</error>';
+        $changed = [['path' => 'Foo.php', 'from_sha256' => hash('sha256', 'old'), 'to_sha256' => hash('sha256', 'new')]];
+
+        $cases = [
+            'backup failure' => [['dump' => FakeDatabaseRunner::failure($tags)], ['changedFiles' => $changed]],
+            'pre-flight failure' => [['integrity' => FakeDatabaseRunner::failure($tags)], ['changedFiles' => $changed]],
+            'snapshot failure' => [['tar-create' => FakeDatabaseRunner::failure($tags)], ['changedFiles' => $changed]],
+            'rejected path' => [[], ['addedFiles' => [['path' => '../'.$tags, 'to_sha256' => 'x']]]],
+            'forbidden file' => [[], ['extraPayloadFiles' => [$tags.'/.env' => 'x']]],
+        ];
+
+        foreach ($cases as $case => [$answers, $patch]) {
+            config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+            $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner($answers));
+            $zip = $this->makePatchZip(...['fromVersion' => $installed, 'toVersion' => '99.0.0', ...$patch]);
+
+            $output = new \Symfony\Component\Console\Output\BufferedOutput();
+            $this->withoutMockingConsoleOutput();
+            $exit = \Illuminate\Support\Facades\Artisan::call('master:patch-apply', ['path' => $zip], $output);
+
+            $this->assertSame(1, $exit, $case);
+            $this->assertStringContainsString($tags, $output->fetch(), $case);
+            $this->assertSame('old', file_get_contents($installRoot.'/Foo.php'), $case);
+        }
+    }
+
+    /** A routine the dump could not capture, changed by the failed patch, is not "restored". */
+    public function test_rollback_is_incomplete_when_a_routine_missing_from_the_dump_was_changed(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+
+        // Inspected three times: by the backup, by the pre-flight check, and by the rollback.
+        $inspections = 0;
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(['inventory' => function () use (&$inspections) {
+            $altered = ++$inspections < 3 ? '2020-01-01 00:00:00' : '2026-12-23 01:00:00';
+
+            return FakeDatabaseRunner::inventory([['ROUTINE', 'PROCEDURE', 'dba_proc', '2020-01-01 00:00:00', $altered, 'dba@%', false]]);
+        }]));
+
+        $this->artisan('master:patch-apply', ['path' => $this->makePatchZip(
+            fromVersion: ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV'),
+            toVersion: '99.0.0',
+            addedFiles: [['path' => 'New.php', 'to_sha256' => 'wrong-on-purpose']],
+            extraPayloadFiles: ['New.php' => 'new'],
+        )])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('ROLLBACK INCOMPLETE')
+            ->expectsOutputToContain('stored routine dba_proc was changed after the backup')
+            ->doesntExpectOutputToContain('Rollback succeeded');
+
+        $this->assertSame(3, $inspections);
+    }
+
+    /** The rollback is proven possible before anything needs rolling back. */
+    public function test_patch_is_refused_before_touching_files_when_its_backup_could_not_be_restored(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+        $runner = $this->fakeRunner(['grants' => FakeDatabaseRunner::ok("GRANT SELECT, CREATE ON *.* TO `u`@`%`\n")]);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $this->makePatchZip(
+            fromVersion: ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV'),
+            toVersion: '99.0.0',
+            addedFiles: [['path' => 'New.php', 'to_sha256' => hash('sha256', 'new')]],
+            extraPayloadFiles: ['New.php' => 'new'],
+        )])->assertExitCode(1)->expectsOutputToContain('Missing privileges: DROP; ALTER; INSERT; LOCK TABLES');
+
+        $this->assertFileDoesNotExist($installRoot.'/New.php');
+        $this->assertSame([], array_intersect(['drop-tables', 'drop-programs', 'import'], $runner->kinds()));
     }
 }

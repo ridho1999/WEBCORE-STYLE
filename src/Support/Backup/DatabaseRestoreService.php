@@ -289,14 +289,24 @@ class DatabaseRestoreService
         $recreated = [];
 
         foreach ($dumped->routineUnits() as $key => $unit) {
-            $same = $unit['fingerprint'] !== '' && $unit['fingerprint'] === ($now[$key]['fingerprint'] ?? '');
+            $sameFingerprint = $unit['fingerprint'] !== '' && $unit['fingerprint'] === ($now[$key]['fingerprint'] ?? '');
+
+            // information_schema's ROUTINE_DEFINITION is lossy (truncated at a
+            // NUL byte, multi-byte characters replaced with '?', string
+            // literals re-escaped), so two different bodies can fingerprint
+            // the same. created/altered are exact server timestamps: require
+            // both to match too before trusting the fingerprint enough to
+            // leave a routine alone.
+            $same = $sameFingerprint
+                && array_column($unit['objects'], 'created') === array_column($now[$key]['objects'] ?? [], 'created')
+                && array_column($unit['objects'], 'altered') === array_column($now[$key]['objects'] ?? [], 'altered');
 
             if ($same) {
                 array_push($unchanged, ...$unit['objects']);
             }
 
             // Identical but younger: the patch itself dropped and recreated it.
-            if (! $same || array_column($unit['objects'], 'created') !== array_column($now[$key]['objects'], 'created')) {
+            if (! $same || array_column($unit['objects'], 'created') !== array_column($now[$key]['objects'] ?? [], 'created')) {
                 $recreated[] = $unit['objects'][0]['name'];
             }
         }

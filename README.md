@@ -93,7 +93,16 @@ bisa dibuat ulang dari dump, atau yang terbukti dibuat setelah dump diambil.
 - Routine yang **tidak berubah** sejak dump tidak di-drop, supaya privilege
   `EXECUTE` milik akun lain tetap utuh. Routine yang berubah atau hilang dibuat
   ulang; server menghapus privilege per-routine-nya, dan command menyebutkan
-  routine mana yang privilege-nya perlu diberikan lagi.
+  routine mana yang privilege-nya perlu diberikan lagi. Pembanding "tidak
+  berubah" memakai fingerprint definisi (dari `information_schema`, yang bisa
+  kehilangan sebagian isi untuk definisi tertentu) ditambah timestamp
+  `CREATED`/`LAST_ALTERED` server (resolusi detik) sebagai pengaman kedua.
+  Kalau sebuah routine di-drop lalu dibuat ulang dengan definisi yang
+  fingerprint-nya kebetulan sama **dan** itu terjadi dalam detik server yang
+  sama persis dengan saat dump diambil, routine itu bisa salah dianggap tidak
+  berubah dan dibiarkan memakai versi barunya. Ini kombinasi dua kebetulan
+  sekaligus dan dalam praktiknya proses backup+migration selalu makan waktu
+  lebih dari satu detik, jadi risikonya sangat kecil — tapi bukan nol.
 - Dump dari versi lama package ini tidak mencatat routine/event, jadi restore
   dump tersebut membiarkan semua routine/event yang ada.
 
@@ -130,6 +139,13 @@ Catatan kompatibilitas: dump lama yang dibuat di host dengan opsi `skip-comments
 tidak punya marker `-- Dump completed`, sehingga ditolak. Pemeriksaan sebelum
 restore/patch membaca seluruh dump empat kali; perhitungkan waktunya untuk
 database besar.
+
+Keterbatasan yang diketahui (jarang terjadi, tidak menutup restore): nama
+routine yang secara teknis valid tapi mengandung baris baru (`\n`) bisa membuat
+filter impor gagal di tengah jalan — identifier seperti ini nyaris tidak pernah
+muncul dari pemakaian normal. Pemeriksaan privilege yang menggabungkan dua baris
+grant wildcard yang tumpang-tindih (tanpa `ALL`) juga belum diuji selengkap
+kasus lain, walau perilaku sebenarnya di server sudah benar.
 
 Koneksi `tenant` di-resolve persis seperti Laravel (termasuk key `url` dan
 `read`/`write`). Koneksi dengan lebih dari satu write host ditolak, karena

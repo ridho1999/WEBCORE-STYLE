@@ -475,7 +475,10 @@ class BackupRestoreTest extends TestCase
             ->expectsOutputToContain('changed, again, gone');
 
         $this->assertStringContainsString('`same`', $script);
-        $this->assertStringContainsString('`again`', $script);
+        // `again` has the same body but a newer `created` time: the server
+        // dropped and recreated it, so a fingerprint match alone must not
+        // leave it alone — it has to come from the dump like `changed` does.
+        $this->assertStringNotContainsString('`again`', $script);
         $this->assertStringNotContainsString('`changed`', $script);
         $this->assertStringNotContainsString('`gone`', $script);
         $this->assertSame([], glob(sys_get_temp_dir().'/master-restore-*'));

@@ -1405,4 +1405,26 @@ class PatchApplyTest extends TestCase
         $this->assertFileDoesNotExist($installRoot.'/New.php');
         $this->assertSame([], array_intersect(['drop-tables', 'drop-programs', 'import'], $runner->kinds()));
     }
+
+    /** A file name that looks like an option must reach `tar` as a file name. */
+    public function test_a_file_name_starting_with_a_dash_is_snapshotted_as_a_file(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        file_put_contents($installRoot.'/--weird.php', 'old');
+        config(['master.patch.install_path' => $installRoot]);
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner());
+
+        // The second file fails its checksum, so the first must be rolled back.
+        $this->artisan('master:patch-apply', ['path' => $this->makePatchZip(
+            fromVersion: ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV'),
+            toVersion: '99.0.0',
+            changedFiles: [['path' => '--weird.php', 'from_sha256' => hash('sha256', 'old'), 'to_sha256' => hash('sha256', 'new')]],
+            addedFiles: [['path' => 'New.php', 'to_sha256' => 'wrong-on-purpose']],
+            extraPayloadFiles: ['--weird.php' => 'new', 'New.php' => 'new'],
+        )])->assertExitCode(1)->expectsOutputToContain('Rollback succeeded');
+
+        $this->assertSame('old', file_get_contents($installRoot.'/--weird.php'));
+    }
 }

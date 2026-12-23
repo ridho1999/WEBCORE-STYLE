@@ -21,6 +21,7 @@ use CoreBank\Master\Support\Backup\ProcessRunnerContract;
 use CoreBank\Master\Support\Backup\SymfonyProcessRunner;
 use CoreBank\Master\Support\CrashReporter\CrashReporterContract;
 use CoreBank\Master\Support\CrashReporter\LogCrashReporter;
+use CoreBank\Master\Support\Patch\InstalledMasterVersion;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -110,8 +111,11 @@ class MasterServiceProvider extends ServiceProvider
 
         // Same fill-in-if-unset style — where InstalledMasterVersion::current()
         // looks for the version a successful master:patch-apply last recorded.
+        // Inside install_path (resolved just above), never outside it: the
+        // record must disappear together with the code it describes when the
+        // package is reinstalled or vendor/ is rebuilt.
         if (config('master.patch.version_file') === null) {
-            config(['master.patch.version_file' => storage_path('app/master-installed-version.json')]);
+            config(['master.patch.version_file' => InstalledMasterVersion::defaultVersionFile(config('master.patch.install_path'))]);
         }
 
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu

@@ -97,12 +97,14 @@ bisa dibuat ulang dari dump, atau yang terbukti dibuat setelah dump diambil.
   berubah" memakai fingerprint definisi (dari `information_schema`, yang bisa
   kehilangan sebagian isi untuk definisi tertentu) ditambah timestamp
   `CREATED`/`LAST_ALTERED` server (resolusi detik) sebagai pengaman kedua.
-  Kalau sebuah routine di-drop lalu dibuat ulang dengan definisi yang
-  fingerprint-nya kebetulan sama **dan** itu terjadi dalam detik server yang
-  sama persis dengan saat dump diambil, routine itu bisa salah dianggap tidak
-  berubah dan dibiarkan memakai versi barunya. Ini kombinasi dua kebetulan
-  sekaligus dan dalam praktiknya proses backup+migration selalu makan waktu
-  lebih dari satu detik, jadi risikonya sangat kecil — tapi bukan nol.
+  Yang dibandingkan adalah waktu pembuatan routine **asli** (seperti tercatat di
+  dump) dengan waktu pembuatan routine **pengganti**, bukan lamanya proses
+  backup+migration. Routine pengganti hanya bisa salah dianggap tidak berubah,
+  dan dibiarkan memakai versi barunya, kalau fingerprint-nya kebetulan sama
+  **dan** routine aslinya sendiri dibuat dalam detik server yang sama dengan
+  saat ia di-drop lalu dibuat ulang. Artinya routine asli harus baru saja dibuat
+  tepat sebelum dump diambil; routine yang sudah ada lebih lama dari itu tidak
+  terkena.
 - Dump dari versi lama package ini tidak mencatat routine/event, jadi restore
   dump tersebut membiarkan semua routine/event yang ada.
 
@@ -150,6 +152,86 @@ kasus lain, walau perilaku sebenarnya di server sudah benar.
 Koneksi `tenant` di-resolve persis seperti Laravel (termasuk key `url` dan
 `read`/`write`). Koneksi dengan lebih dari satu write host ditolak, karena
 backup dan migration tidak bisa dijamin memakai host yang sama.
+
+## Patch: periksa dan terapkan
+
+Patch adalah file zip berisi selisih dua rilis MASTER, dibuat di Portal dengan
+`patch:create`. Jalankan dari root aplikasi bank, di jam sepi: data yang ditulis
+setelah backup dibuat akan hilang kalau patch gagal dan database di-rollback.
+
+1. **Periksa.** Tidak menulis apa pun; exit code `0` berarti boleh diterapkan.
+
+   ```
+   php artisan master:patch-check /path/ke/patch.zip
+   ```
+
+   Patch ditolak kalau versi terpasang tidak sama dengan `from_version`, atau
+   kalau isinya memuat file terlarang (`.env`, `*.key`, `*.pem`). Peringatan
+   "drifted"/"Missing installed file" berarti file terpasang berbeda dari rilis
+   asalnya. Ini tidak memblokir patch, tapi cari tahu dulu penyebabnya karena
+   patch akan menimpa file tersebut.
+
+2. **Terapkan.**
+
+   ```
+   php artisan master:patch-apply /path/ke/patch.zip
+   ```
+
+   Command ini mem-backup database dan file, menulis file baru, lalu menjalankan
+   migration baru. Kalau ada yang gagal, database dan file dikembalikan otomatis
+   dan exit code-nya `1`. Kalau muncul `ROLLBACK INCOMPLETE`, pulihkan manual
+   memakai dump dan snapshot yang disebutkan di output.
+
+3. **Perbarui autoloader** kalau aplikasi di-install dengan classmap
+   authoritative (`composer install -a` / `--classmap-authoritative`):
+
+   ```
+   composer dump-autoload -a
+   ```
+
+   Dalam mode itu Composer hanya mengenal class yang sudah ada di classmap, jadi
+   class yang ditambahkan patch tidak ditemukan ("Class not found") sampai
+   perintah ini dijalankan, walaupun patch dilaporkan berhasil. Aplikasi, termasuk
+   `php artisan`, bisa gagal boot sebelum itu; perintah Composer-nya tetap bisa
+   dijalankan. Migration di dalam patch juga belum bisa memakai class baru
+   tersebut.
+
+4. **Muat ulang proses yang sedang berjalan.** PHP-FPM (OPcache) dan queue worker
+   bisa tetap memakai kode lama:
+
+   ```
+   sudo systemctl reload php8.5-fpm   # sesuaikan nama service-nya
+   php artisan queue:restart
+   ```
+
+   `queue:restart` hanya menyuruh worker berhenti setelah job yang sedang jalan;
+   process manager (mis. Supervisor) yang menyalakannya lagi.
+
+### Kapan harus memakai paket penuh
+
+Patch hanya membawa file, tidak menjalankan Composer. Rilis yang mengubah
+`composer.json` MASTER (mis. dependency baru) karena itu ditolak oleh
+`patch:create` dan harus dikirim sebagai paket penuh. Migration lama yang diedit
+atau dihapus juga tidak pernah ikut di patch; `patch:create` menampilkan
+peringatan berisi nama file-nya.
+
+### Versi terpasang
+
+Setelah patch berhasil, versinya dicatat di `.installed-version` di dalam folder
+package (`master.patch.install_path`, default `vendor/core-bank/master`). Selama
+file itu ada, isinya dipakai sebagai versi terpasang; kalau tidak ada, dipakai
+versi dari Composer. Install ulang lewat Composer mengganti folder tersebut
+sehingga catatan lama ikut hilang.
+
+**Penting untuk paket on-prem:** `vendor/core-bank/master` di sana biasanya
+symlink ke folder `vendor-master` milik paket. Saat memasang paket penuh yang
+baru, **hapus dulu `vendor-master` yang lama**, jangan diekstrak menimpanya.
+Kalau ditimpa, `.installed-version` lama tertinggal dan patch berikutnya
+diperiksa terhadap versi yang salah.
+
+Lokasi file bisa diganti lewat `master.patch.version_file`. Kalau diarahkan ke
+luar folder package, catatan itu tidak ikut hilang saat install ulang dan harus
+dihapus manual.
 
 ## Crash reporting — wiring Sentry (opsional)
 

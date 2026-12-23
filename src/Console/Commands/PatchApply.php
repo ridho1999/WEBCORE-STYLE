@@ -621,7 +621,7 @@ class PatchApply extends Command
             return false;
         }
 
-        $result = $runner->run(['tar', '-czf', $snapshotPath, '-C', $installPath, ...$relativePaths]);
+        $result = $runner->run(['tar', '-czf', $snapshotPath, '-C', $installPath, '--', ...$relativePaths]);
 
         if (! $result->successful()) {
             throw new RuntimeException('failed to snapshot installed files before applying the patch: '.$result->errorOutput);

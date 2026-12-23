@@ -220,18 +220,29 @@ peringatan berisi nama file-nya.
 Setelah patch berhasil, versinya dicatat di `.installed-version` di dalam folder
 package (`master.patch.install_path`, default `vendor/core-bank/master`). Selama
 file itu ada, isinya dipakai sebagai versi terpasang; kalau tidak ada, dipakai
-versi dari Composer. Install ulang lewat Composer mengganti folder tersebut
-sehingga catatan lama ikut hilang.
+versi dari Composer.
 
-**Penting untuk paket on-prem:** `vendor/core-bank/master` di sana biasanya
-symlink ke folder `vendor-master` milik paket. Saat memasang paket penuh yang
-baru, **hapus dulu `vendor-master` yang lama**, jangan diekstrak menimpanya.
-Kalau ditimpa, `.installed-version` lama tertinggal dan patch berikutnya
-diperiksa terhadap versi yang salah.
+**Paket on-prem (Portal) ikut membawa `.installed-version`-nya sendiri** di
+dalam `vendor-master`, berisi versi yang sama dengan `composer.json`-nya.
+Karena file itu bagian dari isi paket, cara memasang paket penuh yang baru
+tidak lagi penting — baik dengan **menghapus dulu** folder `vendor-master`
+lama lalu mengekstrak yang baru, maupun **mengekstrak langsung menimpa**
+folder lama tanpa dihapus dulu — keduanya menimpa `.installed-version` lama
+dengan yang baru, karena file itu ikut dalam isi paket yang sama yang
+menimpanya.
+
+**Yang masih perlu diperhatikan: install ulang lewat Composer** (bukan lewat
+paket Portal). Menjalankan `composer install` dengan `composer.lock` yang
+masih lama tidak memperbarui `core-bank/master` sama sekali, walau folder
+`vendor/` dibangun ulang — versi yang tercatat tetap yang lama. Untuk benar-benar
+pindah ke rilis `core-bank/master` yang baru lewat Composer, jalankan
+`composer update core-bank/master` (atau update penuh) supaya package dan
+versi yang tercatat benar-benar berpindah; sekadar membangun ulang `vendor/`
+dari lock file lama tidak cukup.
 
 Lokasi file bisa diganti lewat `master.patch.version_file`. Kalau diarahkan ke
-luar folder package, catatan itu tidak ikut hilang saat install ulang dan harus
-dihapus manual.
+luar folder package (`install_path`), catatan itu tidak lagi ikut dalam isi
+paket sehingga harus dihapus/diperbarui manual saat pindah versi.
 
 ## Crash reporting — wiring Sentry (opsional)
 

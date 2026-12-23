@@ -112,15 +112,22 @@ class DatabaseBackupService
     }
 
     /**
-     * N4: preserve the failing process's exit code and stderr/stdout through
-     * to the exception message — the operator debugging a failed backup
-     * otherwise has nothing to diagnose the actual root cause from.
+     * N4: preserve the failing process's exit code and stderr through to the
+     * exception message — the operator debugging a failed backup otherwise
+     * has nothing to diagnose the actual root cause from.
+     *
+     * New Important finding (round 4): deliberately NEVER falls back to
+     * stdout here, unlike DatabaseRestoreService's equivalent helper —
+     * mysqldump's stdout IS the dump itself (real customer rows). A wrapper
+     * script around mysqldump that fails with empty stderr would otherwise
+     * leak real customer data into both console output and laravel.log.
+     * Only stderr (or a fixed, generic fallback) is ever surfaced.
      */
     private function describeProcessFailure(ProcessRunResult $result): string
     {
-        $detail = trim($result->errorOutput) !== '' ? trim($result->errorOutput) : trim($result->output);
+        $detail = trim($result->errorOutput);
 
-        return 'exit code '.$result->exitCode.($detail !== '' ? ": {$detail}" : '');
+        return 'exit code '.$result->exitCode.($detail !== '' ? ": {$detail}" : ' (no stderr output)');
     }
 
     private function sweepRetention(string $path, string $justWritten): void

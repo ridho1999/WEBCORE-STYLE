@@ -17,11 +17,23 @@ class PatchApplyTest extends TestCase
     {
         parent::defineEnvironment($app);
 
+        // N5 (round 4): must be a connection resolveMigrateDatabaseOption()
+        // can actually act on. A networked, driverless fixture (as this used
+        // to be) now correctly FAILS CLOSED rather than passing — exactly
+        // the fix this round makes — which would reject every full-command
+        // test in this class before anything runs. A real, separate, working
+        // in-memory sqlite connection keeps `migrate --database=tenant`
+        // (Laravel's own Migrator::usingConnection() temporarily swaps
+        // config('database.default') for the duration) genuinely running,
+        // while still being completely harmless to
+        // DatabaseBackupService/DatabaseRestoreService, which only build
+        // mysqldump/mysql CLI argv from this config — argv the fake
+        // ProcessRunnerContract in these tests intercepts regardless of
+        // content.
         $app['config']->set('database.connections.tenant', [
-            'host' => '127.0.0.1',
-            'database' => 'bank_demo',
-            'username' => 'root',
-            'password' => 'secret',
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
         ]);
     }
 
@@ -94,6 +106,23 @@ class PatchApplyTest extends TestCase
             {
                 $this->calls[] = ['command' => $command, 'env' => $env];
 
+                // Round 4 (minor #1): DatabaseRestoreService now sniffs a
+                // decompressed content prefix before touching the database —
+                // via `bash -c 'gunzip -c FILE | head -c 4096'`, which does
+                // NOT contain "mysql" and so is NOT matched by
+                // isDatabaseCommand() below, meaning it would otherwise fall
+                // through to the REAL runner and decompress the real backup
+                // file on disk (written earlier from this very $dbOutput by
+                // the real DatabaseBackupService — which is not itself
+                // SQL-dump-shaped, e.g. 'dump-data'), causing restore() to
+                // reject it as "not a SQL dump" regardless of $dbExitCode.
+                // Always satisfied here unconditionally, independent of
+                // whatever $dbOutput this test configured for its own
+                // assertions.
+                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
+                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
+                }
+
                 if ($this->isDatabaseCommand($command)) {
                     return new ProcessRunResult($this->dbExitCode, $this->dbOutput);
                 }
@@ -136,6 +165,15 @@ class PatchApplyTest extends TestCase
             public function run(array $command, array $env = []): ProcessRunResult
             {
                 $this->calls[] = ['command' => $command, 'env' => $env];
+
+                // Round 4 (minor #1): carved out separately, same reasoning
+                // as fakeRunner() above — the content-sniff command is not
+                // itself a "database command" under isDatabaseCommand()'s
+                // 'mysql'-only check, and must not consume a
+                // databaseCallCount slot or fall through to the real runner.
+                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
+                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
+                }
 
                 $isDatabaseCommand = in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
                     || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
@@ -189,6 +227,12 @@ class PatchApplyTest extends TestCase
             public function run(array $command, array $env = []): ProcessRunResult
             {
                 $this->calls[] = ['command' => $command, 'env' => $env];
+
+                // Round 4 (minor #1): same content-sniff carve-out as the
+                // other fakes in this file.
+                if ($command[0] === 'bash' && str_contains($command[2] ?? '', 'head -c')) {
+                    return new ProcessRunResult(0, "-- MySQL dump 10.19\n");
+                }
 
                 $isDatabaseCommand = in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
                     || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
@@ -331,6 +375,19 @@ class PatchApplyTest extends TestCase
             'database' => 'some_other_database',
         ]]);
 
+        // This test is specifically about the "both resolvable but
+        // different" branch, so the tenant fixture needs to be a resolvable,
+        // networked connection here — the class-level fixture is now a
+        // (deliberately unresolvable, driver-only) sqlite connection for the
+        // N5 fail-closed fix (see defineEnvironment()).
+        $originalTenant = config('database.connections.tenant');
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+
         $command = new \CoreBank\Master\Console\Commands\PatchApply();
         $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
         $method->setAccessible(true);
@@ -344,6 +401,7 @@ class PatchApplyTest extends TestCase
             $method->invoke($command);
         } finally {
             config(['database.default' => $originalDefault]);
+            config(['database.connections.tenant' => $originalTenant]);
         }
     }
 
@@ -361,6 +419,17 @@ class PatchApplyTest extends TestCase
             'database' => 'bank_demo',
         ]]);
 
+        // Same reasoning as the test above — this test is about the "both
+        // resolvable and matching" branch, which needs a resolvable,
+        // networked tenant fixture, not the class-level sqlite one.
+        $originalTenant = config('database.connections.tenant');
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+
         $command = new \CoreBank\Master\Console\Commands\PatchApply();
         $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
         $method->setAccessible(true);
@@ -372,6 +441,7 @@ class PatchApplyTest extends TestCase
             $this->assertNull($method->invoke($command));
         } finally {
             config(['database.default' => $originalDefault]);
+            config(['database.connections.tenant' => $originalTenant]);
         }
     }
 
@@ -431,7 +501,10 @@ class PatchApplyTest extends TestCase
         $this->assertSame($updatedFoo, file_get_contents($installRoot.'/src/Services/Foo.php'));
         $this->assertSame($newBar, file_get_contents($installRoot.'/src/Services/Bar.php'));
         $this->assertFileExists($installRoot.'/database/migrations/9999_01_01_000000_add_widgets_table.php');
-        $this->assertTrue(Schema::hasTable('widgets'));
+        // N5 (round 4): migrate now actually runs against the 'tenant'
+        // connection (via the --database=tenant redirect), not the default
+        // 'testbench' connection — the table exists there, not on default.
+        $this->assertTrue(Schema::connection('tenant')->hasTable('widgets'));
 
         // I1: the installed version is now tracked by this new file, and
         // InstalledMasterVersion::current() picks it up.
@@ -981,6 +1054,17 @@ class PatchApplyTest extends TestCase
             'database' => 'bank_demo',
         ]]);
 
+        // Same reasoning as the earlier two reflection tests — needs a
+        // resolvable, networked tenant fixture (no port here) to actually
+        // exercise the "both resolvable, port differs" branch.
+        $originalTenant = config('database.connections.tenant');
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+
         $command = new \CoreBank\Master\Console\Commands\PatchApply();
         $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
         $method->setAccessible(true);
@@ -994,6 +1078,7 @@ class PatchApplyTest extends TestCase
             $method->invoke($command);
         } finally {
             config(['database.default' => $originalDefault]);
+            config(['database.connections.tenant' => $originalTenant]);
         }
     }
 
@@ -1027,5 +1112,314 @@ class PatchApplyTest extends TestCase
         } finally {
             config(['database.default' => $originalDefault]);
         }
+    }
+
+    /**
+     * N5 (round 4): the EXACT scenario the round-3 reviewer reproduced
+     * end-to-end — a sqlite-like default connection (no host/socket, so not
+     * independently comparable) combined with a tenant connection that
+     * otherwise LOOKS fully configured (host + database set) but has no
+     * `driver` key. The round-3 code returned null ("pass") here, silently
+     * letting migrate run against the default connection while
+     * backup/restore acted on the real tenant database — exactly the silent
+     * cross-connection corruption this guard exists to prevent. Must now
+     * fail closed.
+     */
+    public function test_resolve_migrate_database_option_fails_closed_when_the_tenant_connection_has_no_driver_and_the_default_is_also_unresolvable(): void
+    {
+        config(['database.connections.some_sqlite_like_connection' => [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+        ]]);
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+            'username' => 'root',
+            'password' => 'secret',
+            // Deliberately no 'driver' key — otherwise fully configured.
+        ]]);
+
+        $command = new \CoreBank\Master\Console\Commands\PatchApply();
+        $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
+        $method->setAccessible(true);
+
+        $originalDefault = config('database.default');
+        config(['database.default' => 'some_sqlite_like_connection']);
+
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessageMatches('/at least a driver/');
+            $method->invoke($command);
+        } finally {
+            config(['database.default' => $originalDefault]);
+        }
+    }
+
+    /**
+     * Minor finding #4 (round 4): a connection's `url` key (Laravel's own
+     * DATABASE_URL-style config) can point at an entirely different database
+     * than its discrete host/database fields — comparing only the discrete
+     * fields would incorrectly treat these as "the same connection".
+     */
+    public function test_resolve_migrate_database_option_detects_a_mismatch_hidden_behind_a_url_key(): void
+    {
+        config(['database.connections.some_other_real_connection' => [
+            'driver' => 'mysql',
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+        ]]);
+        $originalTenant = config('database.connections.tenant');
+        config(['database.connections.tenant' => [
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo', // matches the default's discrete fields...
+            'url' => 'mysql://root:secret@127.0.0.1/completely_different_database', // ...but the url key says otherwise
+            'username' => 'root',
+            'password' => 'secret',
+        ]]);
+
+        $command = new \CoreBank\Master\Console\Commands\PatchApply();
+        $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
+        $method->setAccessible(true);
+
+        $originalDefault = config('database.default');
+        config(['database.default' => 'some_other_real_connection']);
+
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessageMatches('/different databases/');
+            $method->invoke($command);
+        } finally {
+            config(['database.default' => $originalDefault]);
+            config(['database.connections.tenant' => $originalTenant]);
+        }
+    }
+
+    /**
+     * N4 (round 4): rollback() used to report only the generic wrapper text
+     * ("migration failed to apply: <file>") in both console output and the
+     * log — never the actual underlying exception's message or class, even
+     * though $previous was already being chained at the exception-wrap site.
+     * A distinctively-named exception's message must now actually surface in
+     * both places.
+     */
+    public function test_patch_apply_rollback_reports_the_real_root_cause_not_just_the_generic_wrapper_message(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        file_put_contents($installRoot.'/src/Services/Foo.php', '<?php // original content');
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            newMigrations: ['9999_01_01_000009_root_cause_migration.php'],
+            migrationPayload: [
+                // A plain RuntimeException (not a custom class) deliberately:
+                // migration files run through the ordinary Migrator, so a
+                // named class declared inside one would conflict if the file
+                // is ever read more than once in the same process (e.g. a
+                // later migrate call rediscovering the same path). The
+                // DISTINCTIVE MESSAGE is what actually proves root-cause
+                // surfacing; describeCauseForReporting() also appends the
+                // root exception's class name regardless of which class it
+                // is, so asserting "RuntimeException" appears is still a
+                // real assertion about that behavior.
+                '9999_01_01_000009_root_cause_migration.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('needle-in-a-haystack root cause message 7f3c9a1e');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        Log::spy();
+
+        $this->artisan('master:patch-apply', ['path' => $zip])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('needle-in-a-haystack root cause message 7f3c9a1e')
+            ->expectsOutputToContain('RuntimeException');
+
+        Log::shouldHaveReceived('error')->withArgs(function ($message, $context) {
+            return isset($context['error'])
+                && str_contains($context['error'], 'needle-in-a-haystack root cause message 7f3c9a1e')
+                && str_contains($context['error'], 'RuntimeException');
+        });
+    }
+
+    /**
+     * New Important finding 2 (round 4): rollback() printed the raw
+     * exception message, UNESCAPED, through Symfony's console output
+     * formatter — a message containing formatter-breaking syntax like
+     * "</info>" would throw an uncaught InvalidArgumentException from the
+     * formatter itself, skipping rollback entirely with no "ROLLBACK
+     * INCOMPLETE" message at all. N4 (surfacing the real root cause) makes
+     * this MORE likely to trigger, not less, so both are fixed together —
+     * this test exercises both at once, exactly as the round-4 review asked.
+     */
+    public function test_patch_apply_rollback_survives_a_migration_exception_message_containing_console_formatter_syntax(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        $originalContent = '<?php // original content before the failed patch';
+        file_put_contents($installRoot.'/src/Services/Foo.php', $originalContent);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            changedFiles: [['path' => 'src/Services/Foo.php', 'from_sha256' => hash('sha256', $originalContent), 'to_sha256' => hash('sha256', 'broken content')]],
+            newMigrations: ['9999_01_01_000010_formatter_breaking_migration.php'],
+            extraPayloadFiles: ['src/Services/Foo.php' => 'broken content'],
+            migrationPayload: [
+                '9999_01_01_000010_formatter_breaking_migration.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('bad input: </info><error>INJECTED</error>');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        // Must not throw an uncaught InvalidArgumentException from the
+        // console formatter itself — if it did, this whole artisan() call
+        // would throw instead of returning a normal exit code.
+        $this->artisan('master:patch-apply', ['path' => $zip])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('Rollback succeeded');
+
+        $this->assertSame($originalContent, file_get_contents($installRoot.'/src/Services/Foo.php'));
+    }
+
+    /**
+     * Minor finding #2 (round 4): rollback used to delete directories that
+     * were already empty BEFORE the patch, not just ones the patch itself
+     * created — e.g. could wrongly delete a pre-existing empty directory
+     * that merely happened to end up empty again after rollback.
+     */
+    public function test_patch_apply_does_not_remove_a_directory_that_was_already_empty_before_the_patch(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        // Pre-existing, already-empty directory — NOT created by this patch.
+        mkdir($installRoot.'/src/PreExistingEmptyModule', 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            addedFiles: [['path' => 'src/PreExistingEmptyModule/Feature.php', 'to_sha256' => hash('sha256', '<?php // new file in pre-existing dir')]],
+            newMigrations: ['9999_01_01_000011_broken_for_preexisting_dir_test.php'],
+            extraPayloadFiles: ['src/PreExistingEmptyModule/Feature.php' => '<?php // new file in pre-existing dir'],
+            migrationPayload: [
+                '9999_01_01_000011_broken_for_preexisting_dir_test.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('simulated failure to force rollback for the pre-existing-directory test');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
+
+        $this->assertFileDoesNotExist($installRoot.'/src/PreExistingEmptyModule/Feature.php');
+        // This directory existed (empty) BEFORE the patch — it must survive
+        // rollback even though it is ALSO empty afterward, since the patch
+        // itself did not create it.
+        $this->assertDirectoryExists($installRoot.'/src/PreExistingEmptyModule');
+    }
+
+    /**
+     * Minor finding #3 (round 4): DB::purge() only purged ONE connection
+     * before this fix. Migrate now genuinely opens the separate 'tenant'
+     * sqlite connection (via the N5 --database=tenant redirect) IN ADDITION
+     * to the already-open default 'testbench' connection — both must be
+     * purged without blowing up, and the default connection must remain
+     * perfectly usable immediately afterward.
+     */
+    public function test_patch_apply_rollback_purges_multiple_open_connections_without_crashing(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            newMigrations: ['9999_01_01_000012_broken_for_multi_connection_purge_test.php'],
+            migrationPayload: [
+                '9999_01_01_000012_broken_for_multi_connection_purge_test.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('simulated failure to force rollback for the multi-connection purge test');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $zip])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('Rollback succeeded');
+
+        // The default connection (purged along with 'tenant' during
+        // rollback) must still be perfectly usable afterward.
+        $this->assertSame(1, (int) \Illuminate\Support\Facades\DB::connection('testbench')->select('SELECT 1 AS one')[0]->one);
     }
 }

@@ -72,11 +72,30 @@ class DatabaseRestoreService
             throw new RuntimeException('backup file is corrupt or truncated ('.$this->describeProcessFailure($integrity).')');
         }
 
-        // C4: drop every table currently in the database BEFORE importing the
-        // dump, so the restored schema is exactly what the dump describes —
-        // nothing left over from whatever was applied (and is being undone)
-        // since the dump was taken.
-        $this->dropAllTables($connection);
+        // Minor finding (round 4): the filename pattern check above only
+        // catches a MISNAMED file — a file that was simply renamed to
+        // "*.sql.gz" (a renamed file-snapshot, or any other archive) still
+        // passes both that check and `gunzip -t` (both are valid gzip
+        // streams). A genuinely EMPTY dump (a truncated/corrupt backup whose
+        // gzip wrapper still happens to be intact) would also sail through
+        // both checks and then "successfully" wipe the database and import
+        // nothing, which would misreport SUCCESS. Sniff a small decompressed
+        // prefix and confirm it actually looks like SQL content before
+        // touching the database at all.
+        $sniff = $this->runner->run(['bash', '-c', sprintf('gunzip -c %s 2>/dev/null | head -c 4096', escapeshellarg($candidate))]);
+
+        if (! $sniff->successful() || ! $this->looksLikeSqlDump($sniff->output)) {
+            throw new RuntimeException(
+                "refusing to restore \"{$filename}\": decompressed content does not look like a SQL dump"
+            );
+        }
+
+        // C4/N2/minor-5: drop every table, view, procedure, and function
+        // currently in the database BEFORE importing the dump, so the
+        // restored schema is exactly what the dump describes — nothing left
+        // over from whatever was applied (and is being undone) since the
+        // dump was taken.
+        $this->dropExistingSchemaObjects($connection);
 
         // Dijalankan lewat shell (bukan Process array murni) karena di sinilah
         // file gzip perlu benar-benar di-pipe sebagai stdin ke client mysql —
@@ -101,19 +120,40 @@ class DatabaseRestoreService
     }
 
     /**
-     * Enumerates every table AND view in the tenant database via `mysql ...
-     * --execute "SHOW FULL TABLES"` (through the same ProcessRunnerContract
-     * as everything else here, so this stays fakeable in tests the same way)
-     * and drops them all in one statement. FOREIGN_KEY_CHECKS is disabled for
-     * the duration so table drop order never matters.
+     * A conservative, cheap sniff of a decompressed prefix: real mysqldump
+     * output always starts with a `-- MySQL dump`/`-- MariaDB dump` header
+     * comment (unless `--skip-comments` was used, which this codebase's own
+     * DatabaseBackupService never passes), or at minimum some other
+     * SQL/DDL-shaped text. Empty content, or content that looks like
+     * anything else (a tar header, random bytes), is rejected.
+     */
+    private function looksLikeSqlDump(string $head): bool
+    {
+        $head = ltrim($head);
+
+        if ($head === '') {
+            return false;
+        }
+
+        return str_contains($head, '-- MySQL dump')
+            || str_contains($head, '-- MariaDB dump')
+            || preg_match('/^(--|\/\*|CREATE\s|INSERT\s|DROP\s|LOCK\s|UNLOCK\s|SET\s)/i', $head) === 1;
+    }
+
+    /**
+     * Enumerates every table, view, stored procedure, and stored function in
+     * the tenant database (through the same ProcessRunnerContract as
+     * everything else here, so this stays fakeable in tests the same way)
+     * and drops them all in one statement batch. FOREIGN_KEY_CHECKS is
+     * disabled for the duration so table drop order never matters.
      *
      * N2: SHOW FULL TABLES (not plain SHOW TABLES) and a separate DROP VIEW
      * IF EXISTS are required because a plain DROP TABLE does not touch
-     * views: a view created by a since-failed, since-rolled-back migration
-     * would otherwise survive a "successful" rollback and then collide with
-     * — and block — a later, corrected patch trying to recreate it.
+     * views. Minor finding (round 4): the same gap exists one level further
+     * for stored procedures/functions — DROP PROCEDURE/FUNCTION don't
+     * support a comma list, so each gets its own statement.
      */
-    private function dropAllTables(array $connection): void
+    private function dropExistingSchemaObjects(array $connection): void
     {
         $listCommand = [
             ...$this->mysqlCommand($connection),
@@ -152,7 +192,40 @@ class DatabaseRestoreService
             }
         }
 
-        if ($tables === [] && $views === []) {
+        $routineListCommand = [
+            ...$this->mysqlCommand($connection),
+            '--batch', '--skip-column-names',
+            '--execute', 'SELECT ROUTINE_NAME, ROUTINE_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE()',
+            $connection['database'],
+        ];
+
+        $routineListResult = $this->runner->run($routineListCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
+
+        if (! $routineListResult->successful()) {
+            throw new RuntimeException('could not enumerate existing stored routines before restore ('.$this->describeProcessFailure($routineListResult).')');
+        }
+
+        $procedures = [];
+        $functions = [];
+
+        foreach (explode("\n", $routineListResult->output) as $line) {
+            $line = trim($line);
+
+            if ($line === '') {
+                continue;
+            }
+
+            $columns = explode("\t", $line);
+            $type = strtoupper($columns[1] ?? '');
+
+            if ($type === 'FUNCTION') {
+                $functions[] = $columns[0];
+            } else {
+                $procedures[] = $columns[0];
+            }
+        }
+
+        if ($tables === [] && $views === [] && $procedures === [] && $functions === []) {
             return;
         }
 
@@ -166,6 +239,16 @@ class DatabaseRestoreService
             $statements[] = 'DROP TABLE IF EXISTS '.implode(', ', $this->quoteIdentifiers($tables)).';';
         }
 
+        // DROP PROCEDURE/FUNCTION don't support a comma-separated list like
+        // DROP TABLE/VIEW do — each needs its own statement.
+        foreach ($procedures as $name) {
+            $statements[] = 'DROP PROCEDURE IF EXISTS '.$this->quoteIdentifier($name).';';
+        }
+
+        foreach ($functions as $name) {
+            $statements[] = 'DROP FUNCTION IF EXISTS '.$this->quoteIdentifier($name).';';
+        }
+
         $statements[] = 'SET FOREIGN_KEY_CHECKS=1;';
 
         $dropCommand = [
@@ -177,19 +260,29 @@ class DatabaseRestoreService
         $dropResult = $this->runner->run($dropCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
 
         if (! $dropResult->successful()) {
-            throw new RuntimeException('could not drop existing tables/views before restore ('.$this->describeProcessFailure($dropResult).')');
+            throw new RuntimeException('could not drop existing tables/views/routines before restore ('.$this->describeProcessFailure($dropResult).')');
         }
     }
 
     private function quoteIdentifiers(array $names): array
     {
-        return array_map(fn (string $name) => '`'.str_replace('`', '``', $name).'`', $names);
+        return array_map([$this, 'quoteIdentifier'], $names);
+    }
+
+    private function quoteIdentifier(string $name): string
+    {
+        return '`'.str_replace('`', '``', $name).'`';
     }
 
     /**
      * N4: preserve the failing process's exit code and stderr/stdout through
      * to the exception message — the operator debugging a failed/incomplete
      * rollback otherwise has nothing to diagnose the actual root cause from.
+     * Unlike DatabaseBackupService's version of this helper, falling back to
+     * stdout here is safe: every command this service runs either produces
+     * no meaningful stdout on failure, or (SHOW FULL TABLES / the routine
+     * list) only ever returns schema metadata (table/routine NAMES), never
+     * customer row data.
      */
     private function describeProcessFailure(ProcessRunResult $result): string
     {
@@ -227,6 +320,17 @@ class DatabaseRestoreService
 
         $command[] = '--user';
         $command[] = $connection['username'] ?? 'root';
+
+        // N6: bound how long any single statement in this mysql session can
+        // wait on a metadata/row lock held by some OTHER session (a stuck
+        // migration transaction, a replica, a manual admin transaction)
+        // before giving up with a clean MySQL error — rather than hanging
+        // this whole restore (and the shared lock it's running under)
+        // indefinitely. Does not touch, kill, or wait on anything outside
+        // this one client session.
+        $lockWaitTimeout = (int) config('master.backup.lock_wait_timeout', 5);
+        $command[] = '--init-command';
+        $command[] = "SET SESSION lock_wait_timeout={$lockWaitTimeout}";
 
         return $command;
     }

@@ -93,6 +93,13 @@ class MasterServiceProvider extends ServiceProvider
             config(['master.backup.retention_days' => 30]);
         }
 
+        // N6: bounds how long a single restore-time mysql session will wait
+        // on a lock held by some other session before failing cleanly,
+        // rather than hanging indefinitely (see DatabaseRestoreService).
+        if (config('master.backup.lock_wait_timeout') === null) {
+            config(['master.backup.lock_wait_timeout' => 5]);
+        }
+
         // Same fill-in-if-unset style as the 'master.backup.*' keys above —
         // production behavior is unchanged (the default IS the design doc's
         // literal installed-package path); tests override it to a temp

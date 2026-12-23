@@ -8,10 +8,12 @@ use CoreBank\Master\Support\Backup\ProcessRunnerContract;
 use CoreBank\Master\Support\Patch\PatchInspector;
 use CoreBank\Master\Support\Patch\PatchManifest;
 use Illuminate\Console\Command;
+use Illuminate\Support\ConfigurationUrlParser;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Throwable;
 use ZipArchive;
 
@@ -21,6 +23,21 @@ use ZipArchive;
  * turns out to be needed) are NOT preserved by that restore — a standard,
  * accepted trade-off of any backup/restore-based rollback strategy, not
  * unique to this command. There is no maintenance-mode mechanism here.
+ *
+ * KNOWN LIMITATION (N6, documented here rather than only in an internal,
+ * git-ignored review report, so it's visible to anyone reading this class):
+ * rollback() purges every database connection this process has opened
+ * before invoking the restore, which releases any lock this same process's
+ * own (possibly still-open-transaction) connection might be holding, and the
+ * restore client itself is bound by a `lock_wait_timeout` (see
+ * DatabaseRestoreService::mysqlCommand(), configurable via
+ * master.backup.lock_wait_timeout) so a single mysql session won't wait on a
+ * lock forever. What remains open: that bound applies per-statement within
+ * one mysql session, not as a single overall deadline for the whole restore
+ * process — a restore made up of many statements could still, in principle,
+ * take a long time in total even though no single statement hangs
+ * indefinitely. This is not a blocker for using this command during the
+ * low-traffic windows this docblock already recommends.
  */
 class PatchApply extends Command
 {
@@ -142,8 +159,10 @@ class PatchApply extends Command
                 return self::FAILURE;
             }
 
+            $createdDirectories = [];
+
             try {
-                $this->writePayload($path, $manifest, $installPath);
+                $this->writePayload($path, $manifest, $installPath, $createdDirectories);
 
                 if ($manifest->newMigrations !== []) {
                     // In production $installPath IS the package root MasterServiceProvider
@@ -209,7 +228,7 @@ class PatchApply extends Command
                     $snapshotted,
                     $toDeleteOnRollback,
                     $installPath,
-                    $migrateDatabaseOption,
+                    $createdDirectories,
                 );
             }
         } finally {
@@ -237,9 +256,25 @@ class PatchApply extends Command
         bool $snapshotted,
         array $toDeleteOnRollback,
         string $installPath,
-        ?string $migrateDatabaseOption
+        array $createdDirectories
     ): int {
-        $this->error('Patch apply failed: '.$cause->getMessage().'. Rolling back.');
+        // New Important finding (round 4): $cause's message is exception text
+        // that this process did not author (a migration can throw literally
+        // anything, including console-formatter-breaking tags like
+        // "</info>"). Printed raw, that text goes through Symfony's console
+        // output formatter UNESCAPED — a message containing formatter syntax
+        // throws an uncaught InvalidArgumentException from $this->error()
+        // itself, skipping the ENTIRE rollback with no "ROLLBACK INCOMPLETE"
+        // message at all. N4 (surfacing the real root cause below) makes
+        // this more likely to trigger, not less, so both are fixed together:
+        // every exception-derived string printed to console output on this
+        // path is escaped via OutputFormatter::escape(), and every such
+        // print goes through safeOutput() (nothing printed here is allowed
+        // to abort recovery, exactly like safeLog() already guarantees for
+        // logging).
+        $description = $this->describeCauseForReporting($cause);
+
+        $this->safeOutput('error', 'Patch apply failed: '.OutputFormatter::escape($description).'. Rolling back.');
 
         // N1: this Log::error() call used to be unguarded, before anything
         // was actually restored — a broken log sink (full disk, unwritable
@@ -248,22 +283,22 @@ class PatchApply extends Command
         // broken with no "ROLLBACK INCOMPLETE" message at all. Logging must
         // never gate recovery, so every Log call on this path goes through
         // safeLog() instead.
-        $this->safeLog('error', 'Patch apply failed; rolling back.', ['error' => $cause->getMessage()]);
+        $this->safeLog('error', 'Patch apply failed; rolling back.', ['error' => $description]);
 
-        // N6 (partial fix): release OUR OWN process's connection to whatever
-        // database migrate just used before asking the separate `mysql` CLI
-        // to DROP TABLE during restore — a migration failure can leave an
-        // open transaction/connection on this same connection holding locks
-        // that would otherwise block the external restore process
-        // indefinitely. This does not add a bounded timeout to the process
-        // runner itself (a larger change affecting the shared
-        // ProcessRunnerContract abstraction and every caller) — see the task
-        // report for that known limitation.
-        try {
-            DB::purge($migrateDatabaseOption ?? config('database.default'));
-        } catch (Throwable) {
-            // Best-effort — must never block the restore attempt itself.
-        }
+        // N6 (partial fix, plus a bounded lock-wait timeout on the restore
+        // client itself — see mysqlCommand() in DatabaseRestoreService):
+        // release EVERY connection this process has actually opened so far
+        // (not just the one connection migrate happened to use — minor
+        // finding, round 4) before asking the separate `mysql` CLI to DROP
+        // TABLE during restore. A migration failure can leave an open
+        // transaction/connection on ANY connection this process touched
+        // holding locks that would otherwise block the external restore
+        // process. This still does not eliminate every possible hang (a lock
+        // held by some OTHER process/session is untouched by purging OUR
+        // OWN connections) — see the class docblock for that documented,
+        // narrower remaining limitation, now additionally bounded by
+        // DatabaseRestoreService's own lock_wait_timeout.
+        $this->purgeOpenConnections();
 
         $dbRestoreError = null;
 
@@ -286,13 +321,13 @@ class PatchApply extends Command
         $cleanupError = null;
 
         try {
-            $this->deleteNewlyCreatedPaths($toDeleteOnRollback, $installPath);
+            $this->deleteNewlyCreatedPaths($toDeleteOnRollback, $installPath, $createdDirectories);
         } catch (Throwable $e) {
             $cleanupError = $e->getMessage();
         }
 
         if ($dbRestoreError === null && $fileRestoreError === null && $cleanupError === null) {
-            $this->error('Rollback succeeded: database and files restored to their pre-apply state.');
+            $this->safeOutput('error', 'Rollback succeeded: database and files restored to their pre-apply state.');
 
             return self::FAILURE;
         }
@@ -305,20 +340,20 @@ class PatchApply extends Command
             'snapshot_path' => $snapshotPath,
         ]);
 
-        $this->error('ROLLBACK INCOMPLETE — manual recovery needed.');
-        $this->error("Database dump for manual restore: {$backupFile} (in {$backupPath})");
-        $this->error("File snapshot for manual restore: {$snapshotPath}");
+        $this->safeOutput('error', 'ROLLBACK INCOMPLETE — manual recovery needed.');
+        $this->safeOutput('error', "Database dump for manual restore: {$backupFile} (in {$backupPath})");
+        $this->safeOutput('error', "File snapshot for manual restore: {$snapshotPath}");
 
         if ($dbRestoreError !== null) {
-            $this->error('Database restore failed: '.$dbRestoreError);
+            $this->safeOutput('error', 'Database restore failed: '.OutputFormatter::escape($dbRestoreError));
         }
 
         if ($fileRestoreError !== null) {
-            $this->error('File restore failed: '.$fileRestoreError);
+            $this->safeOutput('error', 'File restore failed: '.OutputFormatter::escape($fileRestoreError));
         }
 
         if ($cleanupError !== null) {
-            $this->error('Cleanup of newly-created files failed: '.$cleanupError);
+            $this->safeOutput('error', 'Cleanup of newly-created files failed: '.OutputFormatter::escape($cleanupError));
         }
 
         return self::FAILURE;
@@ -337,6 +372,69 @@ class PatchApply extends Command
             Log::{$level}($message, $context);
         } catch (Throwable) {
             // Intentionally swallowed — see method docblock.
+        }
+    }
+
+    /**
+     * New Important finding (round 4): console output on the recovery path
+     * must be just as unable to abort recovery as logging already is (see
+     * safeLog()) — printing exception-derived text through Symfony's console
+     * formatter can itself throw (e.g. a message containing `</info>`), and
+     * an uncaught exception here would skip the rest of rollback() exactly
+     * like an uncaught Log:: failure used to.
+     */
+    private function safeOutput(string $method, string $message): void
+    {
+        try {
+            $this->{$method}($message);
+        } catch (Throwable) {
+            // Intentionally swallowed — see method docblock.
+        }
+    }
+
+    /**
+     * N4: the generic wrapper message `describeMigrationFailure()` builds
+     * (e.g. "migration failed to apply: <file>") used to completely replace
+     * the real, specific root cause in every place that reports the
+     * failure — console output AND the log — leaving an operator with
+     * nothing to diagnose the actual problem from. $cause's chained
+     * `$previous` (set at the one call site that wraps a migration failure;
+     * every other failure path throws directly, with no wrapper to unwrap)
+     * is now appended whenever present.
+     */
+    private function describeCauseForReporting(Throwable $cause): string
+    {
+        $message = $cause->getMessage();
+        $root = $cause->getPrevious();
+
+        if ($root !== null && $root->getMessage() !== '' && $root->getMessage() !== $message) {
+            $message .= sprintf(' (root cause: %s: %s)', get_class($root), $root->getMessage());
+        }
+
+        return $message;
+    }
+
+    /**
+     * N6 / minor finding (round 4): purges EVERY connection this process has
+     * actually opened so far — not just whichever single connection migrate
+     * happened to use — before the external `mysql` restore client tries to
+     * DROP TABLE. A migration (or anything else run during this same
+     * command) could have opened and left an open transaction on any
+     * connection, not only the one migrate targeted.
+     */
+    private function purgeOpenConnections(): void
+    {
+        try {
+            foreach (array_keys(DB::getConnections()) as $name) {
+                try {
+                    DB::purge($name);
+                } catch (Throwable) {
+                    // Best-effort per-connection — one failing purge must
+                    // not skip purging the others.
+                }
+            }
+        } catch (Throwable) {
+            // Best-effort overall — must never block the restore attempt.
         }
     }
 
@@ -391,7 +489,27 @@ class PatchApply extends Command
             );
         }
 
-        return isset($tenant['driver']) ? 'tenant' : null;
+        // N5 (round 4): this branch previously returned `null` — "pass",
+        // silently letting migrate proceed against the (non-comparable)
+        // default connection — whenever the tenant connection lacked a
+        // `driver` key, regardless of whether it otherwise LOOKED fully
+        // configured (host + database set). That is exactly the reviewer's
+        // reproduced real-world bug: a sqlite default connection + a
+        // driverless-but-otherwise-configured tenant connection → the
+        // command would report success while migrate actually ran against
+        // sqlite and backup/restore acted on the real tenant database — the
+        // silent cross-connection corruption this whole guard exists to
+        // prevent. Now fails CLOSED here too: only an ACTUAL `driver` lets
+        // this redirect migrate to tenant explicitly; anything else is
+        // rejected rather than silently passed through.
+        if (isset($tenant['driver'])) {
+            return 'tenant';
+        }
+
+        throw new RuntimeException(
+            'cannot verify that migrate would run against the same database as backup/restore: the tenant connection'
+            .' is not configured with enough information (at least a driver) to target explicitly'
+        );
     }
 
     /**
@@ -409,9 +527,19 @@ class PatchApply extends Command
      * identity comparison. Returns null when there isn't enough information
      * (no database, or neither a host nor a unix_socket) to identify a
      * target at all.
+     *
+     * Minor finding (round 4): resolves Laravel's own `url` config key
+     * FIRST, the same way Laravel's own connection factory does internally
+     * (via ConfigurationUrlParser), before extracting host/port/database —
+     * otherwise a connection whose `url` points at a different database than
+     * its discrete host/database fields would be compared by the
+     * (irrelevant, overridden) discrete fields and incorrectly pass as "the
+     * same connection".
      */
     private function connectionIdentity(array $connection): ?string
     {
+        $connection = (new ConfigurationUrlParser())->parseConfiguration($connection);
+
         if (empty($connection['database'])) {
             return null;
         }
@@ -567,28 +695,37 @@ class PatchApply extends Command
      * is simply not present, and is silently skipped.
      *
      * Minor finding: also removes any directory left EMPTY as a direct
-     * result of that deletion (walking upward, stopping at install_path or
-     * the first non-empty directory) — a patch that created
-     * `src/NewModule/` only to have it rolled back shouldn't leave a bare,
-     * empty `src/NewModule/` behind.
+     * result of that deletion, but ONLY one the patch itself created (round
+     * 4 fix — see $createdDirectories, populated by ensureDirectoryExists()):
+     * a directory that already existed, empty, before the patch (e.g. a
+     * pre-existing but currently-empty `database/migrations/`) must never be
+     * removed just because it happens to be empty again after rollback.
      */
-    private function deleteNewlyCreatedPaths(array $relativePaths, string $installPath): void
+    private function deleteNewlyCreatedPaths(array $relativePaths, string $installPath, array $createdDirectories): void
     {
+        $removableDirectories = array_flip($createdDirectories);
+
         foreach ($relativePaths as $relative) {
             $full = $installPath.'/'.$relative;
 
             if (is_file($full) || is_link($full)) {
                 unlink($full);
-                $this->removeEmptyAncestorDirectories(dirname($full), $installPath);
+                $this->removeEmptyAncestorDirectories(dirname($full), $installPath, $removableDirectories);
             }
         }
     }
 
-    private function removeEmptyAncestorDirectories(string $directory, string $installPath): void
+    private function removeEmptyAncestorDirectories(string $directory, string $installPath, array $removableDirectories): void
     {
         $installPath = rtrim($installPath, '/');
 
         while ($directory !== $installPath && str_starts_with($directory.'/', $installPath.'/')) {
+            // Minor finding (round 4): never remove a directory the patch
+            // did NOT itself create, even if it's empty right now.
+            if (! isset($removableDirectories[$directory])) {
+                return;
+            }
+
             $entries = @scandir($directory);
 
             if ($entries === false || array_diff($entries, ['.', '..']) !== []) {
@@ -603,7 +740,17 @@ class PatchApply extends Command
         }
     }
 
-    private function writePayload(string $zipPath, PatchManifest $manifest, string $installPath): void
+    /**
+     * @param  array  &$createdDirectories  every directory path newly created
+     *                                      by this call (accumulated across
+     *                                      every ensureDirectoryExists() call
+     *                                      made while writing this payload),
+     *                                      so rollback's cleanup can tell
+     *                                      those apart from directories that
+     *                                      already existed before the patch
+     *                                      (minor finding, round 4).
+     */
+    private function writePayload(string $zipPath, PatchManifest $manifest, string $installPath, array &$createdDirectories): void
     {
         $zip = new ZipArchive();
 
@@ -621,7 +768,7 @@ class PatchApply extends Command
                 }
 
                 $destination = $installPath.'/'.$relative;
-                $this->ensureDirectoryExists(dirname($destination));
+                array_push($createdDirectories, ...$this->ensureDirectoryExists(dirname($destination)));
                 file_put_contents($destination, $contents);
 
                 // I3(c): verify what actually landed on disk against the
@@ -651,7 +798,7 @@ class PatchApply extends Command
                 }
 
                 $destination = $installPath.'/database/migrations/'.$filename;
-                $this->ensureDirectoryExists(dirname($destination));
+                array_push($createdDirectories, ...$this->ensureDirectoryExists(dirname($destination)));
                 file_put_contents($destination, $contents);
             }
         } finally {
@@ -659,11 +806,40 @@ class PatchApply extends Command
         }
     }
 
-    private function ensureDirectoryExists(string $directory): void
+    /**
+     * @return list<string> every directory path that was newly created to
+     *                       make $directory exist (itself included), from
+     *                       the deepest (leaf) to the highest newly-created
+     *                       ancestor — empty if $directory already existed.
+     *                       mkdir(..., recursive: true) can silently create
+     *                       several nested levels in one call; every one of
+     *                       them is "newly created by the patch" and must be
+     *                       tracked (minor finding, round 4), not just the
+     *                       leaf directory.
+     */
+    private function ensureDirectoryExists(string $directory): array
     {
-        if (! is_dir($directory)) {
-            mkdir($directory, 0755, true);
+        if (is_dir($directory)) {
+            return [];
         }
+
+        $created = [];
+        $walk = $directory;
+
+        while (! is_dir($walk)) {
+            $created[] = $walk;
+            $parent = dirname($walk);
+
+            if ($parent === $walk) {
+                break;
+            }
+
+            $walk = $parent;
+        }
+
+        mkdir($directory, 0755, true);
+
+        return $created;
     }
 
     /**

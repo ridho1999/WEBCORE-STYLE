@@ -2,6 +2,8 @@
 
 namespace CoreBank\Master\Core;
 
+use CoreBank\Master\Console\Commands\BackupDatabase;
+use CoreBank\Master\Console\Commands\BackupRestore;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Console\Commands\SetFeatureFlag;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
@@ -13,6 +15,10 @@ use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\SessionGuardService;
+use CoreBank\Master\Support\Backup\ProcessRunnerContract;
+use CoreBank\Master\Support\Backup\SymfonyProcessRunner;
+use CoreBank\Master\Support\CrashReporter\CrashReporterContract;
+use CoreBank\Master\Support\CrashReporter\LogCrashReporter;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
@@ -41,12 +47,49 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class, BackupRestore::class]);
+
+        $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
+
+        $this->app->singleton(ProcessRunnerContract::class, SymfonyProcessRunner::class);
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Standalone extension point (belum dikonsumsi task manapun di plan ini):
+        // hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
+        // channel itu sendiri di config/logging.php miliknya — supaya
+        // Log::channel('crash') di LogCrashReporter selalu bisa resolve tanpa
+        // package ini pernah menimpa konfigurasi logging host yang sudah ada.
+        if (config('logging.channels.crash') === null) {
+            config(['logging.channels.crash' => [
+                'driver' => 'single',
+                'path' => storage_path('logs/crash.log'),
+                'level' => 'error',
+            ]]);
+        }
+
+        // Same fill-in-if-unset style as the 'crash' log channel above: host
+        // app can override any of these in its own config, otherwise these
+        // defaults apply. retention_days is floored to a minimum of 1 at read
+        // time in BackupDatabase itself (a host could still set 0 directly).
+        if (config('master.backup.path') === null) {
+            config(['master.backup.path' => storage_path('app/backups')]);
+        }
+
+        if (config('master.backup.mysqldump_path') === null) {
+            config(['master.backup.mysqldump_path' => 'mysqldump']);
+        }
+
+        if (config('master.backup.mysql_path') === null) {
+            config(['master.backup.mysql_path' => 'mysql']);
+        }
+
+        if (config('master.backup.retention_days') === null) {
+            config(['master.backup.retention_days' => 30]);
+        }
 
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu
         // mengedit routes/console.php atau mendaftarkan scheduled task-nya
@@ -60,6 +103,10 @@ class MasterServiceProvider extends ServiceProvider
                 $this->app->make(Schedule::class)
                     ->command(ReportFeatureStatus::class)
                     ->everyFifteenMinutes();
+
+                $this->app->make(Schedule::class)
+                    ->command(BackupDatabase::class)
+                    ->daily();
             }
         });
 

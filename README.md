@@ -40,3 +40,75 @@ Dan dua key berikut di `.env` aplikasi host:
   "Generate/Regenerate Portal Token" di halaman bank yang bersangkutan di Portal
   (repo `portal-provisioning`, sibling repo project ini). Token hanya ditampilkan
   sekali saat digenerate — salin segera ke `.env` ini.
+
+## Backup & restore database (WAJIB)
+
+Package ini mendaftarkan sendiri scheduled task `master:backup-database` ke
+Laravel Scheduler milik aplikasi host (lihat `MasterServiceProvider::boot()`),
+jalan **harian** (`->daily()`) — sama seperti `master:report-status`, task ini
+juga butuh baris cron `php artisan schedule:run` di atas untuk benar-benar
+dipicu.
+
+`master:backup-database` men-dump koneksi `database.connections.tenant` lewat
+`mysqldump`, menyimpannya sebagai file gzip (`{kode_bank}-{timestamp}.sql.gz`)
+di `master.backup.path`, lalu menyapu file lama sesuai `master.backup.retention_days`
+(file yang baru saja ditulis tidak pernah ikut tersapu, berapa pun nilai
+`retention_days`-nya). Config yang tersedia (semua punya default, isi ulang di
+`config/master.php` aplikasi host untuk override):
+
+- `master.backup.path` — direktori penyimpanan file backup. Default:
+  `storage_path('app/backups')`.
+- `master.backup.mysqldump_path` — path/binary `mysqldump`. Default: `mysqldump`.
+- `master.backup.mysql_path` — path/binary client `mysql` (dipakai `master:backup-restore`
+  di bawah). Default: `mysql`.
+- `master.backup.retention_days` — umur maksimum (hari) file backup sebelum
+  dihapus. Default: `30`. Nilai `0`/negatif selalu dibulatkan ke minimum `1`.
+
+`master:backup-restore {file}` me-restore salah satu file `.sql.gz` di atas ke
+koneksi `database.connections.tenant`:
+
+```
+php artisan master:backup-restore demo-2026_12_23_120000.sql.gz
+```
+
+`{file}` **harus** berupa nama file di dalam `master.backup.path` — command
+ini me-resolve path aslinya (`realpath()`) dan menolak (exit code `1`) nama
+file apa pun yang keluar dari direktori tersebut (mis. `../../etc/passwd`)
+atau yang tidak ada. Command ini **sengaja tidak dijadwalkan** di Scheduler —
+restore bersifat destruktif (menimpa data tenant saat ini) dan hanya boleh
+dipicu manual oleh operator.
+
+## Crash reporting — wiring Sentry (opsional)
+
+Package ini menyediakan `CoreBank\Master\Support\CrashReporter\CrashReporterContract`
+sebagai extension point, dengan `LogCrashReporter` (default binding, singleton) sebagai
+implementasi aman: `report(\Throwable $e, array $context = [])` hanya menulis JSON
+terstruktur (`exception`, `message`, `trace`, `context`) ke log channel `crash`.
+`MasterServiceProvider` otomatis mengisi default config untuk channel `crash`
+(`driver` single ke `storage/logs/crash.log`) kalau aplikasi host belum mendefinisikan
+channel itu sendiri — channel host yang sudah ada tidak pernah ditimpa.
+
+Ini **opsional**, bukan WAJIB seperti bagian di atas — tanpa langkah berikut,
+`LogCrashReporter` tetap jalan dan menulis ke file log biasa.
+
+Untuk menyambungkan channel `crash` ke instance Sentry self-hosted (atau tool
+monitoring lain yang kompatibel dengan log channel Laravel):
+
+1. Tambahkan `sentry/sentry-laravel` ke `composer.json` **aplikasi bank itu sendiri**
+   (bukan `composer.json` package ini).
+2. Set `driver` channel `crash` jadi `sentry` di `config/logging.php` milik aplikasi
+   bank itu sendiri, mis.:
+
+```php
+'crash' => [
+    'driver' => 'sentry',
+    'level' => 'error',
+],
+```
+
+Package ini **sengaja tidak melakukan wiring ini sendiri** — package tidak bisa (dan
+tidak seharusnya) mengedit `bootstrap/app.php`/`config/logging.php` milik aplikasi
+host. Kode lain di MASTER yang ingin melaporkan crash cukup resolve
+`CrashReporterContract` dari container dan panggil `report()`-nya; task ini sendiri
+tidak memanggilnya dari task lain di plan ini — murni extension point untuk dipakai
+kode berikutnya.

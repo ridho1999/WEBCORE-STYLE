@@ -1363,6 +1363,28 @@ class PatchApplyTest extends TestCase
         $this->assertSame(3, $inspections);
     }
 
+    /** Issue D: "could not look" must not pass for "nothing there". */
+    public function test_patch_is_refused_when_the_backup_could_not_record_what_exists(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+        $inspections = 0;
+        $this->app->instance(ProcessRunnerContract::class, $this->fakeRunner(['inventory' => function () use (&$inspections) {
+            return ++$inspections === 1 ? FakeDatabaseRunner::failure('ERROR 2013: transient') : FakeDatabaseRunner::inventory();
+        }]));
+
+        $this->artisan('master:patch-apply', ['path' => $this->makePatchZip(
+            fromVersion: ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV'),
+            toVersion: '99.0.0',
+            addedFiles: [['path' => 'New.php', 'to_sha256' => hash('sha256', 'new')]],
+            extraPayloadFiles: ['New.php' => 'new'],
+        )])->assertExitCode(1)->expectsOutputToContain('could not record which stored routines and events exist');
+
+        $this->assertFileDoesNotExist($installRoot.'/New.php');
+    }
+
     /** The rollback is proven possible before anything needs rolling back. */
     public function test_patch_is_refused_before_touching_files_when_its_backup_could_not_be_restored(): void
     {

@@ -42,6 +42,10 @@ class BackupRestore extends Command
                     $this->safeOutput('warn', 'Note: '.$notice);
                 }
 
+                if ($result->recreatedRoutines !== []) {
+                    $this->safeOutput('warn', 'Note: '.$result->describeLostGrants());
+                }
+
                 return self::SUCCESS;
             } catch (Throwable $e) {
                 Log::error('Database restore failed: '.$e->getMessage(), ['file' => $this->argument('file')]);

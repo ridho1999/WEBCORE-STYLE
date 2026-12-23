@@ -41,19 +41,40 @@ class DatabaseGrantsTest extends TestCase
         $this->assertFalse($allows('bank', 'bank_demo'));
     }
 
-    public function test_is_inconclusive_rather_than_negative_for_grants_it_cannot_judge(): void
+    public function test_what_cannot_be_confirmed_counts_as_not_granted(): void
     {
         foreach (['GRANT `app_role`@`%` TO `u`@`%`', 'GRANT DROP ON `bank`.`one_table` TO `u`@`%`', 'REVOKE DROP ON `bank`.* FROM `u`@`%`'] as $line) {
-            $this->assertNull((new DatabaseGrants([$line], 'bank'))->allows('DROP'), $line);
+            $this->assertFalse((new DatabaseGrants([$line], 'bank'))->allows('DROP'), $line);
         }
+    }
+
+    /** The server applies only the most specific pattern, so a broad one proves nothing. */
+    public function test_a_privilege_must_be_in_every_matching_grant_of_one_grantee(): void
+    {
+        $broad = 'GRANT ALL PRIVILEGES ON `ban%`.* TO `u`@`%`';
+        $narrow = 'GRANT DROP, SELECT ON `bank`.* TO `u`@`%`';
+
+        foreach ([[$broad, $narrow], [$narrow, $broad]] as $lines) {
+            $grants = new DatabaseGrants($lines, 'bank');
+            $this->assertTrue($grants->allows('DROP'));
+            $this->assertFalse($grants->allows('TRIGGER'));
+        }
+
+        // A role MariaDB lists separately adds to the account's own rights.
+        $grants = new DatabaseGrants([$narrow, 'GRANT TRIGGER ON `bank`.* TO `r`'], 'bank');
+        $this->assertTrue($grants->allows('DROP'));
+        $this->assertTrue($grants->allows('TRIGGER'));
     }
 
     public function test_a_partial_revoke_is_never_read_as_granted(): void
     {
         $grants = new DatabaseGrants(['GRANT SELECT, DROP ON *.* TO `u`@`%`', 'REVOKE DROP ON `bank`.* FROM `u`@`%`'], 'bank');
 
-        $this->assertNull($grants->allows('DROP'));
+        $this->assertFalse($grants->allows('DROP'));
         $this->assertTrue($grants->allows('SELECT'));
+
+        $elsewhere = new DatabaseGrants(['GRANT DROP ON *.* TO `u`@`%`', 'REVOKE DROP ON `unrelated`.* FROM `u`@`%`'], 'bank');
+        $this->assertTrue($elsewhere->allows('DROP'));
     }
 
     public function test_mysql_8_also_needs_system_user_to_recreate_another_definer(): void

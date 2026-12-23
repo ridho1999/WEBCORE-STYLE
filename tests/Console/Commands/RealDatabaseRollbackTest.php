@@ -108,6 +108,7 @@ class RealDatabaseRollbackTest extends TestCase
 
             $this->admin->exec("DROP DATABASE IF EXISTS `{$this->bank}`");
             $this->admin->exec("DROP DATABASE IF EXISTS `{$this->other}`");
+            $this->admin->exec("DROP ROLE IF EXISTS '{$this->user}_role'");
             $this->admin->exec("DROP USER IF EXISTS '{$this->user}'@'%', '{$this->user}_dba'@'%'");
         }
 
@@ -450,21 +451,10 @@ class RealDatabaseRollbackTest extends TestCase
     {
         $this->grantFullAccess();
         $this->inBank("CREATE PROCEDURE old_proc() SELECT 'v1'", 'CREATE EVENT old_event ON SCHEDULE EVERY 1 DAY DO SELECT 1');
-        mkdir(config('master.backup.path'), 0700, true);
-
-        $dump = shell_exec(sprintf(
-            'MYSQL_PWD=%s %s --host %s --port %d --user %s --single-transaction %s 2>/dev/null',
-            escapeshellarg(self::PASSWORD),
-            escapeshellarg(config('master.backup.mysqldump_path')),
-            escapeshellarg(getenv('MASTER_TEST_DB_HOST')),
-            $this->port(),
-            escapeshellarg($this->user),
-            escapeshellarg($this->bank),
-        ));
-        file_put_contents(config('master.backup.path').'/legacy.sql.gz', gzencode($dump));
+        $file = $this->writeOlderDump($this->user);
         $this->inBank("UPDATE customers SET name = 'later'");
 
-        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => 'legacy.sql.gz']);
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
 
         $this->assertSame(0, $exit, $output);
         $this->assertStringContainsString('old_proc', $output);
@@ -600,22 +590,11 @@ class RealDatabaseRollbackTest extends TestCase
     {
         $this->grantFullAccess();
         $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
-        mkdir(config('master.backup.path'), 0700, true);
 
         foreach (['--skip-triggers' => 1, '--triggers' => 0] as $option => $expected) {
-            $dump = shell_exec(sprintf(
-                'MYSQL_PWD=%s %s --host %s --port %d --user %s --comments --single-transaction %s %s 2>/dev/null',
-                escapeshellarg(self::PASSWORD),
-                escapeshellarg(config('master.backup.mysqldump_path')),
-                escapeshellarg(getenv('MASTER_TEST_DB_HOST')),
-                $this->port(),
-                escapeshellarg($this->user),
-                $option,
-                escapeshellarg($this->bank),
-            ));
-            file_put_contents(config('master.backup.path').'/legacy.sql.gz', gzencode($dump));
+            $file = $this->writeOlderDump($this->user, '--loose-set-gtid-purged=OFF '.$option);
 
-            [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => 'legacy.sql.gz']);
+            [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
 
             $this->assertSame($expected, $exit, $output);
             $this->assertSame(['audit_trigger'], $this->triggers(), $output);
@@ -696,5 +675,351 @@ class RealDatabaseRollbackTest extends TestCase
         Log::shouldHaveReceived('error')->withArgs(
             fn ($message, $context = []) => str_contains($message, '1062') && ! str_contains($message.json_encode($context), 'CUSTOMER')
         );
+    }
+
+    /** A dump the way this package used to take it: no inventory, mysqldump defaults. */
+    private function writeOlderDump(string $user, string $options = '--loose-set-gtid-purged=OFF'): string
+    {
+        if (! is_dir(config('master.backup.path'))) {
+            mkdir(config('master.backup.path'), 0700, true);
+        }
+
+        $dump = shell_exec(sprintf(
+            'MYSQL_PWD=%s %s --host %s --port %d --user %s --comments --single-transaction %s %s 2>/dev/null',
+            escapeshellarg(self::PASSWORD),
+            escapeshellarg(config('master.backup.mysqldump_path')),
+            escapeshellarg(getenv('MASTER_TEST_DB_HOST')),
+            $this->port(),
+            escapeshellarg($user),
+            $options,
+            escapeshellarg($this->bank),
+        ));
+        $this->assertStringContainsString('-- Dump completed', (string) $dump);
+        file_put_contents(config('master.backup.path').'/older.sql.gz', gzencode($dump));
+
+        return 'older.sql.gz';
+    }
+
+    private function connectAs(string $user): PDO
+    {
+        return new PDO(
+            sprintf('mysql:host=%s;port=%d;dbname=%s', getenv('MASTER_TEST_DB_HOST'), $this->port(), $this->bank),
+            $user,
+            self::PASSWORD,
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
+        );
+    }
+
+    private const FAILING_PATCH = "DB::statement(\"UPDATE customers SET name = 'corrupted'\"); throw new RuntimeException('forced failure');";
+
+    private function assertPatchRefused(array $run, string $missing): void
+    {
+        [$exit, $output] = $run;
+        $this->assertSame(1, $exit, $output);
+        $this->assertStringContainsString('no files were touched', $output);
+        $this->assertStringContainsString($missing, $output);
+        $this->assertSame(['original'], $this->customers(), $output);
+    }
+
+    /** Issue A: a grant that has nothing to do with this database made "no" look like "cannot tell". */
+    public function test_an_unrelated_table_grant_does_not_hide_a_missing_privilege(): void
+    {
+        $this->grant(str_replace(', LOCK TABLES', '', self::LIMITED));
+        $this->admin->exec("GRANT SELECT ON `{$this->other}`.customers TO '{$this->user}'@'%'");
+
+        $this->assertPatchRefused($this->applyPatch(self::FAILING_PATCH), 'LOCK TABLES');
+    }
+
+    public function test_an_unrelated_table_grant_does_not_hide_a_foreign_definer(): void
+    {
+        $this->grant('ALL PRIVILEGES');
+        $this->admin->exec("GRANT SELECT ON `{$this->other}`.customers TO '{$this->user}'@'%'");
+        $this->inBank('CREATE VIEW dba_view AS SELECT id FROM customers');
+
+        $this->assertPatchRefused($this->applyPatch(self::FAILING_PATCH), 'DEFINER');
+        $this->assertContains('dba_view', $this->tables());
+        $this->assertSame(1, (int) $this->column("SELECT COUNT(*) FROM `{$this->bank}`.dba_view")[0]);
+    }
+
+    public function test_an_empty_role_does_not_hide_a_foreign_definer(): void
+    {
+        $this->grant('ALL PRIVILEGES');
+        $this->admin->exec("CREATE ROLE '{$this->user}_role'");
+        $this->admin->exec("GRANT '{$this->user}_role' TO '{$this->user}'@'%'");
+        $this->inBank(
+            'CREATE TRIGGER dba_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id',
+            'CREATE TABLE later_table (id INT)',
+        );
+
+        $this->assertPatchRefused($this->applyPatch(self::FAILING_PATCH), 'DEFINER');
+        $this->assertContains('later_table', $this->tables());
+        $this->assertSame(['dba_trigger'], $this->triggers());
+    }
+
+    /** MySQL checks REFERENCES on import, even with FOREIGN_KEY_CHECKS=0; MariaDB does not. */
+    public function test_foreign_keys_need_references_on_mysql_only(): void
+    {
+        $this->grant(self::LIMITED);
+        $this->inBank('CREATE TABLE accounts (id INT PRIMARY KEY, customer_id INT, CONSTRAINT fk_customer FOREIGN KEY (customer_id) REFERENCES customers (id))');
+
+        if ($this->isMySql8()) {
+            $this->assertPatchRefused($this->applyPatch(self::FAILING_PATCH), 'REFERENCES');
+            $this->grant('REFERENCES');
+        }
+
+        [, $output] = $this->applyPatch(self::FAILING_PATCH);
+        $this->assertStringContainsString('Rollback succeeded', $output);
+        $this->assertSame(['original'], $this->customers());
+        $this->assertContains('accounts', $this->tables());
+    }
+
+    /** Error 3546: such a dump could never be restored into the server it came from. */
+    public function test_a_dump_from_a_gtid_server_can_be_restored(): void
+    {
+        if (! $this->isMySql8() || $this->column('SELECT @@gtid_mode') !== ['ON']) {
+            $this->markTestSkipped('Needs a MySQL server with gtid_mode=ON.');
+        }
+
+        $this->grantFullAccess();
+        $this->grantGlobal('RELOAD');
+        $this->inBank("CREATE PROCEDURE old_proc() SELECT 'v1'");
+
+        [, $output] = $this->applyPatch(self::FAILING_PATCH);
+        $this->assertStringContainsString('Rollback succeeded', $output);
+        $this->assertSame(['original'], $this->customers());
+
+        $file = $this->writeOlderDump($this->user, '--set-gtid-purged=ON');
+        $this->assertStringContainsString('GTID_PURGED', implode('', gzfile(config('master.backup.path').'/'.$file)));
+        $this->inBank("UPDATE customers SET name = 'later'");
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
+        $this->assertSame(0, $exit, $output);
+        $this->assertSame(['original'], $this->customers());
+    }
+
+    public function test_an_older_dump_with_a_foreign_definer_is_refused_before_dropping_anything(): void
+    {
+        $this->grant('ALL PRIVILEGES');
+
+        foreach ([
+            'CREATE VIEW dba_object AS SELECT id FROM customers' => 'DROP VIEW dba_object',
+            'CREATE TRIGGER dba_object BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id' => 'DROP TRIGGER dba_object',
+        ] as $create => $drop) {
+            $this->inBank($create);
+            [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $this->writeOlderDump($this->user)]);
+
+            $this->assertSame(1, $exit, $create);
+            $this->assertStringContainsString('nothing was dropped', $output);
+            $this->assertStringContainsString("{$this->user}_dba@%", $output);
+            $this->assertSame(['original'], $this->customers(), $create);
+            $this->inBank($drop);
+        }
+    }
+
+    /** Under ANSI_QUOTES or Oracle mode a dump writes DEFINER="user"@"host". */
+    public function test_a_foreign_definer_in_double_quotes_is_recognised(): void
+    {
+        $this->grant('ALL PRIVILEGES');
+        $this->grantGlobal('SELECT');
+        $this->inBank("SET sql_mode = 'ANSI_QUOTES'", 'CREATE PROCEDURE dba_proc() SELECT 1');
+        $file = $this->writeOlderDump($this->user, '--loose-set-gtid-purged=OFF --routines');
+        $this->assertStringContainsString("DEFINER=\"{$this->user}_dba\"", implode('', gzfile(config('master.backup.path').'/'.$file)));
+
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('nothing was dropped', $output);
+        $this->assertSame(['original'], $this->customers());
+        $this->assertSame(['dba_proc'], $this->routines());
+    }
+
+    /** Issue B: DROP PROCEDURE deletes every EXECUTE privilege other accounts hold on it. */
+    public function test_rollback_keeps_the_grants_on_routines_the_patch_did_not_change(): void
+    {
+        $this->grantFullAccess();
+        $odd = 'we``ird.*[x]$/#é';
+        $this->inBank(
+            "CREATE PROCEDURE untouched() SELECT 'v1'",
+            "CREATE PROCEDURE `{$odd}`(IN a VARCHAR(20)) SELECT CONCAT(a, 'v1')",
+            'CREATE FUNCTION untouched() RETURNS INT DETERMINISTIC NO SQL RETURN 7',
+            "CREATE PROCEDURE replaced() SELECT 'v1'",
+            "CREATE PROCEDURE altered(IN a INT) SELECT 'v1'",
+            "CREATE PROCEDURE dropped()\nBEGIN\n  -- DELIMITER ;\n  SELECT 'v1';\nEND",
+        );
+        $this->admin->exec("CREATE USER '{$this->user}_app'@'%' IDENTIFIED BY '".self::PASSWORD."'");
+
+        try {
+            foreach (['PROCEDURE' => ['untouched', $odd, 'replaced', 'altered', 'dropped'], 'FUNCTION' => ['untouched']] as $type => $names) {
+                foreach ($names as $name) {
+                    $this->admin->exec("GRANT EXECUTE ON {$type} `{$this->bank}`.`{$name}` TO '{$this->user}_app'@'%'");
+                }
+            }
+
+            [$exit, $output] = $this->applyPatch(<<<'PHP'
+                DB::unprepared('DROP PROCEDURE replaced');
+                DB::unprepared("CREATE PROCEDURE replaced() SELECT 'v2'");
+                DB::unprepared('ALTER PROCEDURE altered SQL SECURITY INVOKER');
+                DB::unprepared('DROP PROCEDURE dropped');
+                DB::statement("UPDATE customers SET name = 'corrupted'");
+                throw new RuntimeException('forced failure');
+                PHP);
+
+            $call = function (string $sql): string {
+                $statement = $this->connectAs("{$this->user}_app")->query($sql);
+
+                return (string) $statement->fetchColumn();
+            };
+
+            $this->assertSame(1, $exit);
+            $this->assertSame('v1', $call('CALL untouched()'), $output);
+            $this->assertSame('xv1', $call("CALL `{$odd}`('x')"));
+            $this->assertSame('7', $call('SELECT untouched()'));
+
+            // All three come back, but the server deleted their grants: say so.
+            foreach (['replaced' => '', 'altered' => '1', 'dropped' => ''] as $name => $argument) {
+                $this->assertSame('v1', (string) $this->admin->query("CALL `{$this->bank}`.{$name}({$argument})")->fetchColumn());
+                $this->assertMatchesRegularExpression("/EXECUTE.*\\b{$name}\\b/", $output);
+            }
+
+            $this->assertStringContainsString('Rollback succeeded', $output);
+            $this->assertStringNotContainsString('restored to their pre-apply state', $output);
+            $this->assertStringNotContainsString('untouched', $output);
+            $this->assertSame(['original'], $this->customers());
+            $this->assertSame(
+                ['DEFINER'],
+                $this->column("SELECT SECURITY_TYPE FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{$this->bank}' AND ROUTINE_NAME = 'altered'"),
+            );
+
+            [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $this->newestBackup()]);
+            $this->assertSame(0, $exit, $output);
+            $this->assertSame('v1', $call('CALL untouched()'));
+        } finally {
+            $this->admin->exec("DROP USER '{$this->user}_app'@'%'");
+        }
+    }
+
+    /** The dump is filtered on its way in: every byte of data must come out the same. */
+    public function test_filtering_unchanged_routines_leaves_the_data_byte_for_byte_intact(): void
+    {
+        $this->grantFullAccess();
+        $this->inBank('CREATE TABLE raw_data (id INT PRIMARY KEY, b LONGBLOB)', "CREATE PROCEDURE untouched() SELECT 'v1'");
+        $insert = $this->dba->prepare('INSERT INTO raw_data VALUES (?, ?)');
+        $values = [
+            implode('', array_map('chr', range(0, 255))),
+            "\nDELIMITER ;\n-- Dumping routines for database 'x'\n/*!50003 DROP PROCEDURE IF EXISTS `untouched` */;\nDELIMITER ;;\nlost?\nDELIMITER ;\n",
+            "\nSET @@GLOBAL.GTID_PURGED='x\nSET @@SESSION.SQL_LOG_BIN=0;\n-- Dump completed on 2026-12-23\n",
+            random_bytes(3_000_000),
+        ];
+
+        foreach ($values as $id => $value) {
+            $insert->execute([$id, $value]);
+        }
+
+        $before = $this->column('SELECT SHA2(b, 256) FROM `'.$this->bank.'`.raw_data ORDER BY id');
+        [, $output] = $this->applyPatch("DB::statement('DELETE FROM raw_data'); throw new RuntimeException('forced failure');");
+
+        $this->assertStringContainsString('restored to their pre-apply state', $output);
+        $this->assertSame(array_map(fn ($value) => hash('sha256', $value), $values), $before);
+        $this->assertSame($before, $this->column('SELECT SHA2(b, 256) FROM `'.$this->bank.'`.raw_data ORDER BY id'));
+        $this->assertSame('v1', $this->callProcedure('untouched'));
+    }
+
+    /** Dropping a package drops its body too, so the two are restored together or not at all. */
+    public function test_a_changed_package_body_is_restored_with_its_package(): void
+    {
+        if ($this->isMySql8()) {
+            $this->markTestSkipped('Packages only exist on MariaDB.');
+        }
+
+        $this->grantFullAccess();
+        // Always the same definer, or the patch would change more than intended.
+        $create = "CREATE OR REPLACE DEFINER='{$this->user}_dba'@'%' PACKAGE";
+        $body = fn (string $value) => "{$create} BODY pkg AS PROCEDURE a AS BEGIN SELECT '{$value}'; END; END";
+        $spec = fn (string $extra = '') => "{$create} pkg AS PROCEDURE a; {$extra} END";
+        $this->inBank('SET sql_mode = ORACLE', $spec(), $body('v1'), 'CREATE PACKAGE same AS PROCEDURE a; END', str_replace(' pkg ', ' same ', $body('v1')));
+
+        foreach ([
+            'body only' => [$body('v2')],
+            'specification only' => [$spec("-- changed\n"), $body('v1')],
+        ] as $case => $statements) {
+            $code = implode(' ', array_map(fn (string $sql) => 'DB::unprepared('.var_export($sql, true).');', ['SET sql_mode = ORACLE', ...$statements]));
+            [, $output] = $this->applyPatch($code." throw new RuntimeException('forced failure');");
+
+            $this->assertStringContainsString('Rollback succeeded', $output, $case);
+            $this->assertSame(['pkg', 'pkg', 'same', 'same'], $this->routines(), $case);
+            $this->assertSame('v1', (string) $this->connectAs("{$this->user}_dba")->query("CALL `{$this->bank}`.`pkg`.`a`()")->fetchColumn(), $case);
+            $this->assertStringNotContainsString('changed', $this->column("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{$this->bank}' AND ROUTINE_NAME = 'pkg' AND ROUTINE_TYPE = 'PACKAGE'")[0], $case);
+        }
+    }
+
+    /** Same body, different parameter: not "unchanged". */
+    public function test_a_routine_whose_parameters_changed_is_restored(): void
+    {
+        $this->grantFullAccess();
+        $this->inBank('CREATE PROCEDURE p(IN a VARCHAR(20)) SELECT a');
+
+        // The definer stays the same, so the parameter is the only difference.
+        [, $output] = $this->applyPatch("DB::unprepared('DROP PROCEDURE p'); DB::unprepared(\"CREATE DEFINER='{$this->user}_dba'@'%' PROCEDURE p(IN a VARCHAR(5)) SELECT a\"); throw new RuntimeException('forced failure');");
+
+        $this->assertStringContainsString('Rollback succeeded', $output);
+        $this->assertSame(['varchar(20)'], $this->column("SELECT DTD_IDENTIFIER FROM information_schema.PARAMETERS WHERE SPECIFIC_SCHEMA = '{$this->bank}'"));
+    }
+
+    /** Issue C1: only the most specific matching database grant applies on the server. */
+    public function test_a_broad_wildcard_grant_does_not_stand_in_for_a_narrower_one_without_trigger(): void
+    {
+        $this->admin->exec('GRANT ALL PRIVILEGES ON `master\_test\_%`.* TO '."'{$this->user}'@'%'");
+        $this->grant(str_replace(', TRIGGER', '', self::LIMITED));
+        $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
+
+        $run = $this->applyPatch(self::FAILING_PATCH);
+
+        $this->assertSame(['audit_trigger'], $this->triggers(), $run[1]);
+        $this->assertPatchRefused($run, 'TRIGGER (without it');
+    }
+
+    /** Issue C2: seeing one trigger does not prove the others were visible. */
+    public function test_an_older_dump_that_lacks_one_of_several_triggers_is_refused(): void
+    {
+        $this->grantFullAccess();
+        $this->inBank(
+            'CREATE TABLE accounts (id INT)',
+            "CREATE TRIGGER\n  seen_trigger\n BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id",
+            'CREATE TRIGGER unseen_trigger BEFORE INSERT ON accounts FOR EACH ROW SET NEW.id = NEW.id',
+        );
+
+        // Same account, but at the time TRIGGER was only granted on one table.
+        $this->admin->exec("REVOKE ALL PRIVILEGES, GRANT OPTION FROM '{$this->user}'@'%'");
+        $this->grant('SELECT, LOCK TABLES, SHOW VIEW');
+        $this->admin->exec("GRANT TRIGGER ON `{$this->bank}`.customers TO '{$this->user}'@'%'");
+        $file = $this->writeOlderDump($this->user);
+        $this->assertStringContainsString('seen_trigger', implode('', gzfile(config('master.backup.path').'/'.$file)));
+        $this->grantFullAccess();
+
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
+
+        $this->assertSame(['seen_trigger', 'unseen_trigger'], $this->triggers(), $output);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('lose them: unseen_trigger.', $output);
+
+        $this->inBank('DROP TRIGGER unseen_trigger');
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $file]);
+        $this->assertSame(0, $exit, $output);
+        $this->assertSame(['seen_trigger'], $this->triggers());
+    }
+
+    public function test_ansi_quotes_on_the_server_does_not_hide_privileges(): void
+    {
+        $this->grant(self::LIMITED);
+        $original = $this->column('SELECT @@GLOBAL.sql_mode')[0];
+        $this->admin->exec("SET GLOBAL sql_mode = 'ANSI_QUOTES'");
+
+        try {
+            [, $output] = $this->applyPatch(self::FAILING_PATCH);
+        } finally {
+            $this->admin->exec('SET GLOBAL sql_mode = '.$this->admin->quote($original));
+        }
+
+        $this->assertStringContainsString('Rollback succeeded', $output);
+        $this->assertSame(['original'], $this->customers());
     }
 }

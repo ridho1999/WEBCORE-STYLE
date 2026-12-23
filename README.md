@@ -90,28 +90,46 @@ bisa dibuat ulang dari dump, atau yang terbukti dibuat setelah dump diambil.
   `EVENT`, dan — kalau `DEFINER`-nya akun lain — `SUPER`/`SET USER`; di MySQL 8
   juga `SYSTEM_USER`). Kalau tidak, backup tetap jalan, objek itu dicatat di log
   sebagai tidak ikut, dan restore **tidak menyentuhnya**.
+- Routine yang **tidak berubah** sejak dump tidak di-drop, supaya privilege
+  `EXECUTE` milik akun lain tetap utuh. Routine yang berubah atau hilang dibuat
+  ulang; server menghapus privilege per-routine-nya, dan command menyebutkan
+  routine mana yang privilege-nya perlu diberikan lagi.
 - Dump dari versi lama package ini tidak mencatat routine/event, jadi restore
   dump tersebut membiarkan semua routine/event yang ada.
 
 Sebelum men-drop apa pun, `master:backup-restore` menolak (exit code `1`) dump
-yang tidak diakhiri marker `-- Dump completed`, dan akun yang pasti gagal
-mengimpornya: butuh `CREATE`, `DROP`, `ALTER`, `INSERT`, `LOCK TABLES`, `TRIGGER`, plus
-`CREATE VIEW` dan hak atas `DEFINER` sesuai isi dump.
+yang tidak diakhiri marker `-- Dump completed`, dan akun yang tidak **terbukti**
+punya semua privilege untuk mengimpornya kembali:
+
+| Privilege | Kapan dibutuhkan |
+|---|---|
+| `SELECT`, `CREATE`, `DROP`, `ALTER`, `INSERT`, `LOCK TABLES`, `TRIGGER` | selalu |
+| `CREATE VIEW` | dump berisi view |
+| `CREATE ROUTINE`, `ALTER ROUTINE` | dump berisi stored procedure/function |
+| `EVENT` | dump berisi event |
+| `REFERENCES` | dump berisi foreign key (MySQL saja; pada `*.*` kalau menunjuk ke database lain) |
+| `SUPER`/`SET USER` pada `*.*` (MySQL 8: `SET_USER_ID` dan `SYSTEM_USER`) | ada view/trigger/routine/event dengan `DEFINER` akun lain |
+| `SUPER` pada `*.*`, atau `log_bin_trust_function_creators=1` di server | binary log aktif dan dump berisi trigger/function |
+
+Privilege harus diberikan **langsung ke akun itu, pada seluruh database**. Yang
+tidak bisa dipastikan dianggap tidak ada: privilege lewat role MySQL, grant per
+tabel, atau grant wildcard (`bank\_%`) kalau ada grant lain yang lebih spesifik
+tanpa privilege tersebut.
+
 `master:patch-apply` menjalankan pemeriksaan yang sama **sebelum** menulis file
 atau menjalankan migration, sehingga patch yang tidak mungkin di-rollback
 ditolak sejak awal.
 
-Privilege `TRIGGER` pada seluruh database **wajib** (diberikan langsung, bukan
-lewat role MySQL atau per tabel), walaupun database tidak memakai trigger: tanpa
-itu trigger tidak terlihat, tidak ikut di dump, dan akan hilang saat restore.
+Privilege `TRIGGER` **wajib** walaupun database tidak memakai trigger: tanpa itu
+trigger tidak terlihat, tidak ikut di dump, dan akan hilang saat restore.
 Kedua command menolak jalan tanpanya. Backup harian tetap jalan dengan peringatan
 di log, tetapi dump seperti itu ditolak saat restore kalau ada trigger lama yang
 tidak tercatat di dalamnya — juga setelah privilege diberikan.
 
 Catatan kompatibilitas: dump lama yang dibuat di host dengan opsi `skip-comments`
 tidak punya marker `-- Dump completed`, sehingga ditolak. Pemeriksaan sebelum
-restore/patch membaca seluruh dump tiga kali lagi (empat untuk dump lama pada
-database yang memakai trigger); perhitungkan waktunya untuk database besar.
+restore/patch membaca seluruh dump empat kali; perhitungkan waktunya untuk
+database besar.
 
 Koneksi `tenant` di-resolve persis seperti Laravel (termasuk key `url` dan
 `read`/`write`). Koneksi dengan lebih dari satu write host ditolak, karena

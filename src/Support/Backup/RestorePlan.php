@@ -10,6 +10,7 @@ final class RestorePlan
      * @param  list<string>  $tables
      * @param  list<string>  $views
      * @param  list<array>  $createdSinceDump  routines and events to remove (see SchemaInventory::$objects)
+     * @param  string  $filter  sed script the dump passes through on its way to the server, '' for none
      */
     public function __construct(
         public readonly string $file,
@@ -19,6 +20,7 @@ final class RestorePlan
         public readonly array $tables,
         public readonly array $views,
         public readonly array $createdSinceDump,
+        public readonly string $filter,
         public readonly RestoreResult $result,
     ) {}
 }

@@ -35,13 +35,14 @@ final class FakeDatabaseRunner implements ProcessRunnerContract
         return new ProcessRunResult(1, $output, $error);
     }
 
-    /** Client output for the inventory query; rows are [kind, type, name, created, altered, definer, readable]. */
+    /** Client output for the inventory query; rows are [kind, type, name, created, altered, definer, readable, body = '']. */
     public static function inventory(array $rows = [], string $user = 'root@localhost', string $takenAt = '2026-12-23 00:00:00'): ProcessRunResult
     {
         $lines = [implode("\t", ['SERVER', bin2hex($user), $takenAt, '0', '10.11.14-MariaDB'])];
 
-        foreach ($rows as [$kind, $type, $name, $created, $altered, $definer, $readable]) {
-            $lines[] = implode("\t", [$kind, $type, bin2hex($name), $created, $altered, bin2hex($definer), $readable ? '1' : '0']);
+        foreach ($rows as $row) {
+            [$kind, $type, $name, $created, $altered, $definer, $readable] = $row;
+            $lines[] = implode("\t", [$kind, $type, bin2hex($name), $created, $altered, bin2hex($definer), $readable ? '1' : '0', hash('sha256', $row[7] ?? '')]);
         }
 
         return self::ok(implode("\n", $lines)."\n");
@@ -99,10 +100,10 @@ final class FakeDatabaseRunner implements ProcessRunnerContract
             $command[0] === 'gunzip' => 'integrity',
             $command[0] === 'bash' && str_contains($command[2], 'head -c') => 'head',
             $command[0] === 'bash' && str_contains($command[2], 'tail -c') => 'tail',
-            $command[0] === 'bash' && str_contains($command[2], 'grep') => 'find-triggers',
+            $command[0] === 'bash' && str_contains($command[2], 'grep') => 'contents',
             $command[0] === 'bash' && str_contains($command[2], 'mysql') => 'import',
             $command[0] === 'mysql' && $sql === 'SHOW FULL TABLES' => 'tables',
-            $command[0] === 'mysql' && $sql === 'SHOW GRANTS' => 'grants',
+            $command[0] === 'mysql' && str_ends_with($sql, 'SHOW GRANTS') => 'grants',
             $command[0] === 'mysql' && $sql === 'SHOW EVENTS' => 'events',
             $command[0] === 'mysql' && str_contains($sql, 'information_schema.ROUTINES') => 'inventory',
             $command[0] === 'mysql' && (str_contains($sql, 'DROP TABLE') || str_contains($sql, 'DROP VIEW')) => 'drop-tables',

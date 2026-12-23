@@ -44,8 +44,12 @@ class BackupRestoreTest extends TestCase
 
     private function inventory(array $objects, bool $routinesCaptured = true, bool $eventsCaptured = true): SchemaInventory
     {
-        return new SchemaInventory('root@localhost', '2026-12-23 00:00:00', false, false, array_map(
-            fn (array $row) => array_combine(['kind', 'type', 'name', 'created', 'altered', 'definer', 'readable'], $row),
+        return new SchemaInventory('root@localhost', '2026-12-23 00:00:00', false, false, true, array_map(
+            // The fingerprint DatabaseClient computes for FakeDatabaseRunner's row of the same body.
+            fn (array $row) => array_combine(
+                ['kind', 'type', 'name', 'created', 'altered', 'definer', 'readable', 'fingerprint'],
+                [...array_slice($row, 0, 7), hash('sha256', hash('sha256', $row[7] ?? ''))],
+            ),
             $objects,
         ), $routinesCaptured, $eventsCaptured);
     }
@@ -88,7 +92,7 @@ class BackupRestoreTest extends TestCase
 
         $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(1);
 
-        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'drop-tables', 'import'], $runner->kinds());
+        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'contents', 'drop-tables', 'import'], $runner->kinds());
     }
 
     public function test_drops_every_existing_table_before_importing_the_dump(): void
@@ -211,7 +215,7 @@ class BackupRestoreTest extends TestCase
 
         $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode(0);
 
-        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'import'], $runner->kinds());
+        $this->assertSame(['integrity', 'head', 'tail', 'tables', 'inventory', 'grants', 'contents', 'import'], $runner->kinds());
     }
 
     public function test_fails_when_enumerating_existing_tables_fails(): void
@@ -449,6 +453,34 @@ class BackupRestoreTest extends TestCase
         $this->assertNotContains('drop-tables', $runner->kinds());
     }
 
+    /** DROP PROCEDURE deletes other accounts' EXECUTE privileges, so an unchanged routine must not be dropped. */
+    public function test_only_changed_routines_are_taken_from_the_dump(): void
+    {
+        $routine = fn (string $name, string $body, string $created = self::OLD) => ['ROUTINE', 'PROCEDURE', $name, $created, $created, 'root@localhost', true, $body];
+        $file = $this->dumpFile($this->inventory([$routine('same', 'a'), $routine('changed', 'a'), $routine('again', 'a'), $routine('gone', 'a')])->toDumpComment().FakeDatabaseRunner::DUMP);
+        $script = null;
+        $this->fakeRunner([
+            'contents' => FakeDatabaseRunner::ok("CREATE DEFINER=`root`@`localhost` PROCEDURE `same`()\n"),
+            'inventory' => FakeDatabaseRunner::inventory([$routine('same', 'a'), $routine('changed', 'b'), $routine('again', 'a', self::NEW)]),
+            'import' => function (array $command) use (&$script) {
+                preg_match("/sed -E -f '([^']+)'/", $command[2], $match);
+                $script = file_get_contents($match[1]);
+
+                return FakeDatabaseRunner::ok();
+            },
+        ]);
+
+        $this->artisan('master:backup-restore', ['file' => $file])
+            ->assertExitCode(0)
+            ->expectsOutputToContain('changed, again, gone');
+
+        $this->assertStringContainsString('`same`', $script);
+        $this->assertStringContainsString('`again`', $script);
+        $this->assertStringNotContainsString('`changed`', $script);
+        $this->assertStringNotContainsString('`gone`', $script);
+        $this->assertSame([], glob(sys_get_temp_dir().'/master-restore-*'));
+    }
+
     /** MariaDB's client echoes the failing INSERT; an access error must stay readable. */
     public function test_a_failed_import_reports_the_server_error_without_customer_rows(): void
     {
@@ -482,9 +514,9 @@ class BackupRestoreTest extends TestCase
 
             $this->artisan('master:backup-restore', ['file' => $file])
                 ->assertExitCode(1)
-                ->expectsOutputToContain('Missing privileges: TRIGGER');
+                ->expectsOutputToContain('Missing privileges: TRIGGER (without it');
 
-            $this->assertSame('grants', last($runner->kinds()));
+            $this->assertSame([], array_intersect(['drop-tables', 'import'], $runner->kinds()));
         }
     }
 
@@ -493,15 +525,15 @@ class BackupRestoreTest extends TestCase
         $trigger = fn (string $created) => ['inventory' => FakeDatabaseRunner::inventory([['TRIGGER', '', 'audit', $created, '', 'root@localhost', true]])];
         $blind = $this->inventory([])->toDumpComment().FakeDatabaseRunner::DUMP;
         $legacy = FakeDatabaseRunner::DUMP;
-        $found = ['find-triggers' => FakeDatabaseRunner::ok()];
-        $notFound = ['find-triggers' => FakeDatabaseRunner::failure()];
+        $lines = fn (string $name) => ['contents' => FakeDatabaseRunner::ok("/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 trigger\n  {$name}\n before insert on t */;;\n")];
 
         foreach ([
             'existed before the dump' => [$blind, $trigger(self::OLD), 1],
             'creation time unknown' => [$blind, $trigger(''), 1],
             'created after the dump' => [$blind, $trigger(self::NEW), 0],
-            'older dump without any trigger' => [$legacy, $trigger(self::NEW) + $notFound, 1],
-            'older dump with triggers' => [$legacy, $trigger(self::OLD) + $found, 0],
+            'older dump without any trigger' => [$legacy, $trigger(self::NEW), 1],
+            'older dump with only another trigger' => [$legacy, $trigger(self::OLD) + $lines('`other`'), 1],
+            'older dump with this trigger' => [$legacy, $trigger(self::OLD) + $lines('Audit'), 0],
         ] as $case => [$contents, $answers, $expected]) {
             $file = $this->dumpFile($contents);
             $runner = $this->fakeRunner($answers + ['tables' => FakeDatabaseRunner::ok("widgets\n")]);

@@ -337,7 +337,12 @@ class PatchApply extends Command
         }
 
         if ($dbRestoreError === null && $fileRestoreError === null && $cleanupError === null) {
-            $this->safeOutput('error', 'Rollback succeeded: database and files restored to their pre-apply state.');
+            if ($restored->recreatedRoutines === []) {
+                $this->safeOutput('error', 'Rollback succeeded: database and files restored to their pre-apply state.');
+            } else {
+                $this->safeLog('warning', 'Rollback succeeded, except for privileges: '.$restored->describeLostGrants());
+                $this->safeOutput('error', 'Rollback succeeded, except for privileges: '.$restored->describeLostGrants());
+            }
 
             return self::FAILURE;
         }

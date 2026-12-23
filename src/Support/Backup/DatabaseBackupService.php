@@ -119,18 +119,17 @@ class DatabaseBackupService
         $captured = $inventory->withCaptured(
             routines: $routines === [] || (
                 ! in_array(false, array_column($routines, 'readable'), true)
-                && $grants->allows('CREATE ROUTINE') === true
-                && $grants->allows('ALTER ROUTINE') === true
+                && $grants->allows('CREATE ROUTINE')
+                && $grants->allows('ALTER ROUTINE')
                 && $this->canRecreateDefiners($routines, $inventory, $grants)
                 && (! $inventory->binlogRestrictsCreators
                     || ! in_array('FUNCTION', array_column($routines, 'type'), true)
-                    || $grants->allowsGlobally('SUPER') === true)
+                    || $grants->allowsGlobally('SUPER'))
             ),
             events: $eventsVisible && ($events === [] || $this->canRecreateDefiners($events, $inventory, $grants)),
-            triggers: $grants->allows('TRIGGER') === true,
         );
 
-        if (! $captured->triggersCaptured) {
+        if (! $grants->allows('TRIGGER')) {
             $this->warn('Database backup may lack triggers: the database account does not hold the TRIGGER privilege on the database, so it cannot see them. Restoring this backup will be refused if that would lose a trigger.');
         }
 
@@ -150,7 +149,7 @@ class DatabaseBackupService
     private function canRecreateDefiners(array $objects, SchemaInventory $inventory, DatabaseGrants $grants): bool
     {
         return array_diff(array_column($objects, 'definer'), [$inventory->user]) === []
-            || $grants->allowsForeignDefiner($inventory->protectsSystemUsers) === true;
+            || $grants->allowsForeignDefiner($inventory->protectsSystemUsers);
     }
 
     private function mysqldumpCommand(DatabaseClient $client, string $database, ?SchemaInventory $inventory): array
@@ -165,6 +164,12 @@ class DatabaseBackupService
             // --quick streams rows instead of buffering the whole result set in memory.
             '--single-transaction',
             '--quick',
+
+            // MySQL with GTIDs: by default the dump sets the server's own GTID
+            // history, which that same server refuses to import (error 3546).
+            // MariaDB's mysqldump has no such option; "loose-" makes it a
+            // warning there instead of an error.
+            '--loose-set-gtid-purged=OFF',
 
             // Stated explicitly so an option file on the host cannot turn them
             // around: the completion marker is a comment, and restore relies

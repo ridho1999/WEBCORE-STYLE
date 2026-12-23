@@ -5,9 +5,10 @@ namespace CoreBank\Master\Support\Backup;
 /**
  * What an account may do in one database, read from SHOW GRANTS.
  *
- * Deliberately three-valued: grants held through a MySQL role, on single
- * tables, or cut down by a partial REVOKE cannot be judged from this text, and
- * callers must not mistake "can't tell" for either yes or no.
+ * Answers "certainly granted" or not. Rights held through a MySQL role, on
+ * single tables, or cut down by a partial REVOKE cannot be confirmed from this
+ * text and count as not granted: every caller asks before something it could
+ * not undo.
  */
 final class DatabaseGrants
 {
@@ -17,13 +18,11 @@ final class DatabaseGrants
     /** @var array<string, true> */
     private array $global = [];
 
-    /** @var array<string, true> */
+    /** @var array<string, array<string, true>> by grantee: the account itself, or a role MariaDB expands */
     private array $database = [];
 
     /** @var array<string, true> MySQL partial revokes: granted globally, taken away for one database */
     private array $revoked = [];
-
-    private bool $inconclusive = false;
 
     /** @param  list<string>  $lines  one SHOW GRANTS row each, unescaped */
     public function __construct(array $lines, string $database)
@@ -40,35 +39,51 @@ final class DatabaseGrants
 
             if (preg_match('/^GRANT (.+?) ON \*\.\* TO /', $line, $match)) {
                 $this->global += array_fill_keys(preg_split('/,\s*/', $match[1]), true);
-            } elseif (preg_match('/^GRANT (.+?) ON `((?:[^`]|``)+)`\.\* TO /', $line, $match)) {
+            } elseif (preg_match('/^GRANT (.+?) ON `((?:[^`]|``)+)`\.\* TO (`(?:[^`]|``)*`(?:@`(?:[^`]|``)*`)?)/', $line, $match)) {
                 if ($this->patternMatches(str_replace('``', '`', $match[2]), $database)) {
-                    $this->database += array_fill_keys(preg_split('/,\s*/', $match[1]), true);
+                    $this->addDatabaseGrant($match[3], array_fill_keys(preg_split('/,\s*/', $match[1]), true));
                 }
-            } else {
-                if (preg_match('/^REVOKE (.+?) ON /', $line, $match)) {
+            } elseif (preg_match('/^REVOKE (.+?) ON `((?:[^`]|``)+)`\.\* FROM /', $line, $match)) {
+                if ($this->patternMatches(str_replace('``', '`', $match[2]), $database)) {
                     $this->revoked += array_fill_keys(preg_split('/,\s*/', $match[1]), true);
                 }
-
-                $this->inconclusive = true;
             }
         }
     }
 
-    /** True: granted. False: definitely not granted. Null: cannot tell. */
-    public function allows(string $privilege): ?bool
+    /**
+     * When several patterns match a database, the server applies only the most
+     * specific one. Rather than re-implement its ordering, a privilege counts
+     * only if every matching grant of that grantee includes it.
+     */
+    private function addDatabaseGrant(string $grantee, array $privileges): void
+    {
+        $known = $this->database[$grantee] ?? null;
+
+        $this->database[$grantee] = match (true) {
+            $known === null, isset($known['ALL PRIVILEGES']) => $privileges,
+            isset($privileges['ALL PRIVILEGES']) => $known,
+            default => array_intersect_key($known, $privileges),
+        };
+    }
+
+    public function allows(string $privilege): bool
     {
         if (isset($this->revoked[$privilege])) {
-            return null;
+            return false;
         }
 
-        $granted = isset($this->global['ALL PRIVILEGES']) || isset($this->global[$privilege])
-            || isset($this->database['ALL PRIVILEGES']) || isset($this->database[$privilege]);
+        foreach ([$this->global, ...array_values($this->database)] as $privileges) {
+            if (isset($privileges['ALL PRIVILEGES']) || isset($privileges[$privilege])) {
+                return true;
+            }
+        }
 
-        return $granted ?: ($this->inconclusive ? null : false);
+        return false;
     }
 
     /** For privileges that only exist at the global level. */
-    public function allowsGlobally(string ...$anyOf): ?bool
+    public function allowsGlobally(string ...$anyOf): bool
     {
         foreach (['ALL PRIVILEGES', ...$anyOf] as $privilege) {
             if (isset($this->global[$privilege])) {
@@ -76,7 +91,7 @@ final class DatabaseGrants
             }
         }
 
-        return $this->inconclusive ? null : false;
+        return false;
     }
 
     /**
@@ -86,11 +101,10 @@ final class DatabaseGrants
      *                                     additionally requires SYSTEM_USER. Which accounts hold it is not
      *                                     visible to an ordinary one, so it is always asked for.
      */
-    public function allowsForeignDefiner(bool $protectsSystemUsers): ?bool
+    public function allowsForeignDefiner(bool $protectsSystemUsers): bool
     {
-        $allowed = $this->allowsGlobally(...self::DEFINER_PRIVILEGES);
-
-        return $allowed && $protectsSystemUsers ? $this->allowsGlobally('SYSTEM_USER') : $allowed;
+        return $this->allowsGlobally(...self::DEFINER_PRIVILEGES)
+            && (! $protectsSystemUsers || $this->allowsGlobally('SYSTEM_USER'));
     }
 
     /** Database-level grants use LIKE wildcards: `bank\_%`. */

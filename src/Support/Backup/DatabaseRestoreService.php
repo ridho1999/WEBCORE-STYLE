@@ -16,8 +16,9 @@ use RuntimeException;
  * Routines and events are different: whether the dump recreates them depends
  * on what the account that took it was allowed to read. They are only dropped
  * when the dump's SchemaInventory proves they were created after it. One that
- * predates the dump is either replaced by the import itself (mysqldump writes
- * DROP ... IF EXISTS before each) or left alone.
+ * predates the dump is left alone if its definition is unchanged: dropping it,
+ * even to recreate it identically, would delete the EXECUTE privileges other
+ * accounts hold on it. Only a changed or missing one is taken from the dump.
  *
  * Every check runs in plan(), before the first destructive statement. The two
  * drops are ordered so that the one more likely to be refused — routines and
@@ -37,9 +38,17 @@ class DatabaseRestoreService
     {
         $plan = $this->plan($filename);
 
-        $this->dropCreatedSinceDump($plan);
-        $this->dropTablesAndViews($plan);
-        $this->import($plan, $filename);
+        $filter = $this->writeFilter($plan->filter);
+
+        try {
+            $this->dropCreatedSinceDump($plan);
+            $this->dropTablesAndViews($plan);
+            $this->import($plan, $filename, $filter);
+        } finally {
+            if ($filter !== null) {
+                @unlink($filter);
+            }
+        }
 
         return $plan->result;
     }
@@ -56,10 +65,17 @@ class DatabaseRestoreService
     public function assertRestorable(string $filename): array
     {
         $plan = $this->plan($filename);
+
+        // A failed inspection must not pass for "there is nothing there": the
+        // rollback could then not notice a routine the patch removed.
+        if ($plan->inventory === null) {
+            throw new RuntimeException('the backup could not record which stored routines and events exist (see the log)');
+        }
+
         $limitations = [];
 
         foreach (['ROUTINE', 'EVENT'] as $kind) {
-            $names = array_column($plan->inventory?->objects($kind) ?? [], 'name');
+            $names = array_column($plan->inventory->objects($kind), 'name');
 
             if ($names !== [] && ! $plan->inventory->isCaptured($kind)) {
                 $limitations[] = sprintf(
@@ -86,9 +102,12 @@ class DatabaseRestoreService
         $current = $client->inventory();
         $grants = $client->grants();
 
-        $this->assertImportPermitted($dumped, $current, $grants);
+        $contents = $this->contents($file);
 
-        $this->assertTriggersInDump($file, $dumped, $current);
+        $this->assertImportPermitted($contents, $current, $grants);
+        $this->assertTriggersInDump($contents, $dumped, $current);
+
+        [$unchanged, $recreated] = $this->compareRoutines($contents, $dumped, $current);
 
         return new RestorePlan(
             $file,
@@ -98,7 +117,8 @@ class DatabaseRestoreService
             $tables,
             $views,
             $dumped === null ? [] : $this->createdSince($dumped, $current),
-            new RestoreResult($this->unrestorable($dumped, $current)),
+            $this->importFilter($contents, $unchanged),
+            new RestoreResult($this->unrestorable($dumped, $current), $recreated),
         );
     }
 
@@ -153,54 +173,76 @@ class DatabaseRestoreService
         }
     }
 
+    private function contents(string $file): DumpContents
+    {
+        // grep exits 1 when nothing matches, which is a valid answer here.
+        $result = $this->runner->run(['bash', '-c', sprintf(
+            'set -o pipefail; gunzip -c %s | { LC_ALL=C grep -aiE -A%d %s || [ $? -eq 1 ]; }',
+            escapeshellarg($file),
+            DumpContents::CONTEXT_LINES,
+            escapeshellarg(DumpContents::PATTERN),
+        )]);
+
+        if (! $result->successful()) {
+            // No output in the message: it could quote the dump.
+            throw new RuntimeException("could not inspect the dump (exit code {$result->exitCode}); nothing was dropped");
+        }
+
+        return new DumpContents($result->output);
+    }
+
     /**
      * An import that is refused halfway leaves the database without most of
-     * its tables, so anything the server would certainly refuse is refused
-     * here instead. Privileges that cannot be judged (see DatabaseGrants) do
-     * not block.
+     * its tables, so everything it needs must be confirmed before that. "Cannot
+     * tell" is refused exactly like "no".
      */
-    private function assertImportPermitted(?SchemaInventory $dumped, SchemaInventory $current, DatabaseGrants $grants): void
+    private function assertImportPermitted(DumpContents $contents, SchemaInventory $current, DatabaseGrants $grants): void
     {
-        $privileges = ['CREATE', 'DROP', 'ALTER', 'INSERT', 'LOCK TABLES'];
-        $recreated = $dumped?->objects('VIEW', 'TRIGGER') ?? [];
+        $privileges = ['SELECT', 'CREATE', 'DROP', 'ALTER', 'INSERT', 'LOCK TABLES'];
 
-        if ($dumped?->objects('VIEW')) {
+        if ($contents->has('VIEW')) {
             $privileges[] = 'CREATE VIEW';
         }
 
-        if ($dumped?->routinesCaptured && $dumped->objects('ROUTINE')) {
+        if ($contents->has('ROUTINE')) {
             array_push($privileges, 'CREATE ROUTINE', 'ALTER ROUTINE');
-            $recreated += $dumped->objects('ROUTINE');
         }
 
-        if ($dumped?->eventsCaptured && $dumped->objects('EVENT')) {
+        if ($contents->has('EVENT')) {
             $privileges[] = 'EVENT';
-            $recreated += $dumped->objects('EVENT');
         }
 
-        $missing = array_values(array_filter($privileges, fn (string $privilege) => $grants->allows($privilege) === false));
-
-        // Fail closed, also when it cannot be judged (a MySQL role, a grant on
-        // single tables): without it triggers are invisible, not absent.
-        if ($grants->allows('TRIGGER') !== true) {
-            $missing[] = 'TRIGGER, granted directly on the whole database (without it, existing triggers cannot be seen, are missing from backups, and would be lost)';
+        // MariaDB does not enforce it; MySQL does, even with FOREIGN_KEY_CHECKS=0.
+        if ($contents->has('FOREIGN KEY') && ! $current->isMariaDb) {
+            $privileges[] = 'REFERENCES';
         }
 
-        $foreign = array_filter($recreated, fn (array $object) => $object['definer'] !== $current->user);
+        $missing = array_values(array_filter($privileges, fn (string $privilege) => ! $grants->allows($privilege)));
 
-        if ($foreign !== [] && $grants->allowsForeignDefiner($current->protectsSystemUsers) === false) {
-            $missing[] = ($current->protectsSystemUsers ? 'SET_USER_ID (or SET_ANY_DEFINER) and SYSTEM_USER' : 'SUPER or SET USER').', to recreate objects owned by another DEFINER: '.implode(', ', array_column($foreign, 'name'));
+        if ($contents->has('FOREIGN KEY ELSEWHERE') && ! $current->isMariaDb && ! $grants->allowsGlobally('REFERENCES')) {
+            $missing[] = 'REFERENCES on *.*, for a foreign key to a table in another database';
         }
 
-        $restricted = array_filter($recreated, fn (array $object) => $object['kind'] === 'TRIGGER' || $object['type'] === 'FUNCTION');
+        if (! $grants->allows('TRIGGER')) {
+            $missing[] = 'TRIGGER (without it, existing triggers cannot be seen, are missing from backups, and would be lost)';
+        }
 
-        if ($restricted !== [] && $current->binlogRestrictsCreators && $grants->allowsGlobally('SUPER') === false) {
-            $missing[] = 'SUPER (or log_bin_trust_function_creators=1 on the server), to recreate: '.implode(', ', array_column($restricted, 'name'));
+        $foreign = $contents->foreignDefiners($current->user);
+
+        if ($foreign !== [] && ! $grants->allowsForeignDefiner($current->protectsSystemUsers)) {
+            $missing[] = ($current->protectsSystemUsers ? 'SET_USER_ID (or SET_ANY_DEFINER) and SYSTEM_USER' : 'SUPER or SET USER')
+                .' on *.*, to recreate objects owned by another DEFINER: '.implode(', ', $foreign);
+        }
+
+        if ($current->binlogRestrictsCreators && ($contents->has('TRIGGER') || $contents->has('FUNCTION')) && ! $grants->allowsGlobally('SUPER')) {
+            $missing[] = 'SUPER on *.* (or log_bin_trust_function_creators=1 on the server), to recreate triggers and functions';
         }
 
         if ($missing !== []) {
             throw new RuntimeException(
-                "the database account {$current->user} could not safely restore this dump, so nothing was dropped. Missing privileges: ".implode('; ', $missing)
+                "the database account {$current->user} could not safely restore this dump, so nothing was dropped. Missing privileges: "
+                .implode('; ', $missing)
+                .'. They must be granted directly to this account and on the whole database: a MySQL role, a grant on single tables, or a second, narrower database grant without them does not count'
             );
         }
     }
@@ -209,40 +251,109 @@ class DatabaseRestoreService
      * Holding TRIGGER now does not mean the account that took the dump did.
      * Dropping the tables would destroy every trigger such a dump lacks.
      */
-    private function assertTriggersInDump(string $file, ?SchemaInventory $dumped, SchemaInventory $current): void
+    private function assertTriggersInDump(DumpContents $contents, ?SchemaInventory $dumped, SchemaInventory $current): void
     {
-        if ($dumped?->triggersCaptured) {
-            return;
-        }
-
-        // One created after the dump is supposed to go.
         $atRisk = array_filter(
             array_diff_key($current->objects('TRIGGER'), $dumped?->objects('TRIGGER') ?? []),
-            fn (array $trigger) => $dumped === null || $trigger['created'] < $dumped->takenAt,
+            // One created after the dump is supposed to go; without an
+            // inventory that cannot be told apart, so it is refused as well.
+            fn (array $trigger) => $dumped === null ? ! $contents->hasTrigger($trigger['name']) : $trigger['created'] < $dumped->takenAt,
         );
 
-        if ($atRisk === [] || ($dumped === null && $this->containsTriggers($file))) {
-            return;
+        if ($atRisk !== []) {
+            throw new RuntimeException(
+                'nothing was dropped, because this dump does not contain these existing triggers and restoring it would lose them: '
+                .implode(', ', array_column($atRisk, 'name'))
+                .'. Use a dump taken with the TRIGGER privilege, or save their definitions, drop them yourself and retry'
+            );
         }
-
-        throw new RuntimeException(
-            'nothing was dropped, because this dump was taken without seeing these existing triggers and restoring it would lose them: '
-            .implode(', ', array_column($atRisk, 'name'))
-            .'. Use a dump taken with the TRIGGER privilege, or save their definitions, drop them yourself and retry'
-        );
     }
 
     /**
-     * For a dump without an inventory: containing any trigger proves the
-     * account could see them. Row data cannot match, as mysqldump escapes the
-     * newline that would have to precede it.
+     * @return array{0: list<array>, 1: list<string>} [routines to leave alone, names of routines that lose their grants]
      */
-    private function containsTriggers(string $file): bool
+    private function compareRoutines(DumpContents $contents, ?SchemaInventory $dumped, SchemaInventory $current): array
     {
-        return $this->runner->run(['bash', '-c', sprintf(
-            "gunzip -c %s 2>/dev/null | LC_ALL=C grep -aiqE '^/\*!50003 CREATE\*/ .*TRIGGER '",
-            escapeshellarg($file),
-        )])->successful();
+        if (! $contents->has('ROUTINE')) {
+            return [[], []];
+        }
+
+        $now = $current->routineUnits();
+
+        if (! $dumped?->routinesCaptured) {
+            // Someone else's dump: nothing to compare with, so all are replaced.
+            return [[], array_values(array_unique(array_column($current->objects('ROUTINE'), 'name')))];
+        }
+
+        $unchanged = [];
+        $recreated = [];
+
+        foreach ($dumped->routineUnits() as $key => $unit) {
+            $same = $unit['fingerprint'] !== '' && $unit['fingerprint'] === ($now[$key]['fingerprint'] ?? '');
+
+            if ($same) {
+                array_push($unchanged, ...$unit['objects']);
+            }
+
+            // Identical but younger: the patch itself dropped and recreated it.
+            if (! $same || array_column($unit['objects'], 'created') !== array_column($now[$key]['objects'], 'created')) {
+                $recreated[] = $unit['objects'][0]['name'];
+            }
+        }
+
+        return [$unchanged, $recreated];
+    }
+
+    /**
+     * A sed script. Both parts only match whole lines mysqldump itself writes;
+     * row data never starts a line with them.
+     *
+     * @param  list<array>  $unchanged
+     */
+    private function importFilter(DumpContents $contents, array $unchanged): string
+    {
+        $script = '';
+
+        if ($contents->has('GTID')) {
+            // Older dumps from a MySQL server with GTIDs carry that server's
+            // GTID history, which it refuses to import (error 3546), and switch
+            // off binary logging, which would hide the restore from replicas.
+            $script .= <<<'SED'
+                /^SET @@GLOBAL\.GTID_PURGED=/ {
+                :gtid
+                /;[[:space:]]*$/! {
+                N
+                b gtid
+                }
+                d
+                }
+                /^SET @@SESSION\.SQL_LOG_BIN/d
+                /^SET @MYSQLDUMP_TEMP_LOG_BIN/d
+
+                SED;
+        }
+
+        if ($unchanged !== []) {
+            $drops = implode('|', array_map(
+                fn (array $routine) => $routine['type'].' IF EXISTS '.preg_replace('~[][\\\\/.{}()*+?^$|]~', '\\\\$0', DatabaseClient::quoteIdentifier($routine['name'])),
+                $unchanged,
+            ));
+            $drop = '/^\/\*!50003 DROP ('.$drops.') \*\/;$/';
+
+            // From a routine's DROP line to the end of its CREATE, keep only
+            // the session settings in between, which later lines undo.
+            $script .= <<<SED
+                /^-- Dumping routines for database /,\$ {
+                {$drop},/^DELIMITER ;\$/ {
+                {$drop}d
+                /^DELIMITER ;;\$/,/^DELIMITER ;\$/d
+                }
+                }
+
+                SED;
+        }
+
+        return $script;
     }
 
     /**
@@ -350,7 +461,26 @@ class DatabaseRestoreService
         return implode(', ', array_map([DatabaseClient::class, 'quoteIdentifier'], $names));
     }
 
-    private function import(RestorePlan $plan, string $filename): void
+    /**
+     * A file, not an argument: with thousands of routines the script would
+     * exceed the kernel's argument limit. Written before anything is dropped.
+     */
+    private function writeFilter(string $script): ?string
+    {
+        if ($script === '') {
+            return null;
+        }
+
+        $file = tempnam(sys_get_temp_dir(), 'master-restore-');
+
+        if ($file === false || file_put_contents($file, $script) !== strlen($script)) {
+            throw new RuntimeException('could not write a temporary file, so nothing was dropped');
+        }
+
+        return $file;
+    }
+
+    private function import(RestorePlan $plan, string $filename, ?string $filter): void
     {
         // Dijalankan lewat shell (bukan Process array murni) karena di sinilah
         // file gzip perlu benar-benar di-pipe sebagai stdin ke client mysql —
@@ -360,8 +490,9 @@ class DatabaseRestoreService
         // exit PERTAMA yang gagal di pipeline (gunzip ATAU mysql), bukan cuma
         // status exit mysql seperti bash default.
         $shell = sprintf(
-            'set -o pipefail; gunzip -c %s | %s',
+            'set -o pipefail; gunzip -c %s |%s %s',
             escapeshellarg($plan->file),
+            $filter === null ? '' : ' LC_ALL=C sed -E -f '.escapeshellarg($filter).' |',
             implode(' ', array_map('escapeshellarg', [...$plan->client->command(), $plan->database]))
         );
 
@@ -393,7 +524,7 @@ class DatabaseRestoreService
             return "{$description}: {$code}".($quotesData ? '' : ":{$text}");
         }
 
-        if (preg_match('/^(?:gzip|gunzip|bash|mysql|mariadb):[^\n]*$/m', $result->errorOutput, $match)) {
+        if (preg_match('/^(?:gzip|gunzip|sed|bash|mysql|mariadb):[^\n]*$/m', $result->errorOutput, $match)) {
             return "{$description}: {$match[0]}";
         }
 

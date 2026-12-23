@@ -127,7 +127,12 @@ class DatabaseBackupService
                     || $grants->allowsGlobally('SUPER') === true)
             ),
             events: $eventsVisible && ($events === [] || $this->canRecreateDefiners($events, $inventory, $grants)),
+            triggers: $grants->allows('TRIGGER') === true,
         );
+
+        if (! $captured->triggersCaptured) {
+            $this->warn('Database backup may lack triggers: the database account does not hold the TRIGGER privilege on the database, so it cannot see them. Restoring this backup will be refused if that would lose a trigger.');
+        }
 
         foreach (['ROUTINE' => $routines, 'EVENT' => $events] as $kind => $objects) {
             if ($objects !== [] && ! $captured->isCaptured($kind)) {

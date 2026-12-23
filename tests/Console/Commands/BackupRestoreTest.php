@@ -471,6 +471,47 @@ class BackupRestoreTest extends TestCase
         }
     }
 
+    /** Triggers are invisible without the privilege; "cannot tell" (a role) is refused as well. */
+    public function test_refuses_when_trigger_visibility_cannot_be_confirmed(): void
+    {
+        $others = 'SELECT, INSERT, CREATE, DROP, ALTER, LOCK TABLES';
+
+        foreach (["GRANT {$others} ON `bank_demo`.* TO `u`@`%`", "GRANT {$others} ON `bank_demo`.* TO `u`@`%`\nGRANT `role`@`%` TO `u`@`%`"] as $grants) {
+            $file = $this->dumpFile();
+            $runner = $this->fakeRunner(['tables' => FakeDatabaseRunner::ok("widgets\n"), 'grants' => FakeDatabaseRunner::ok($grants."\n")]);
+
+            $this->artisan('master:backup-restore', ['file' => $file])
+                ->assertExitCode(1)
+                ->expectsOutputToContain('Missing privileges: TRIGGER');
+
+            $this->assertSame('grants', last($runner->kinds()));
+        }
+    }
+
+    public function test_refuses_a_dump_taken_without_seeing_a_trigger_that_already_existed(): void
+    {
+        $trigger = fn (string $created) => ['inventory' => FakeDatabaseRunner::inventory([['TRIGGER', '', 'audit', $created, '', 'root@localhost', true]])];
+        $blind = $this->inventory([])->toDumpComment().FakeDatabaseRunner::DUMP;
+        $legacy = FakeDatabaseRunner::DUMP;
+        $found = ['find-triggers' => FakeDatabaseRunner::ok()];
+        $notFound = ['find-triggers' => FakeDatabaseRunner::failure()];
+
+        foreach ([
+            'existed before the dump' => [$blind, $trigger(self::OLD), 1],
+            'creation time unknown' => [$blind, $trigger(''), 1],
+            'created after the dump' => [$blind, $trigger(self::NEW), 0],
+            'older dump without any trigger' => [$legacy, $trigger(self::NEW) + $notFound, 1],
+            'older dump with triggers' => [$legacy, $trigger(self::OLD) + $found, 0],
+        ] as $case => [$contents, $answers, $expected]) {
+            $file = $this->dumpFile($contents);
+            $runner = $this->fakeRunner($answers + ['tables' => FakeDatabaseRunner::ok("widgets\n")]);
+
+            $this->artisan('master:backup-restore', ['file' => $file])->assertExitCode($expected);
+
+            $this->assertSame($expected === 0, in_array('drop-tables', $runner->kinds(), true), $case);
+        }
+    }
+
     public function test_leaves_every_routine_alone_when_the_dump_carries_no_inventory(): void
     {
         $file = $this->dumpFile();

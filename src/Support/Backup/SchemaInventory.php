@@ -24,6 +24,7 @@ final class SchemaInventory
      * @param  list<array{kind: string, type: string, name: string, created: string, altered: string, definer: string, readable: bool}>  $objects
      * @param  bool  $routinesCaptured  the dump this belongs to recreates its routines
      * @param  bool  $eventsCaptured  the dump this belongs to recreates its events
+     * @param  bool  $triggersCaptured  the account could see every trigger, so the dump contains them all
      */
     public function __construct(
         public readonly string $user,
@@ -33,11 +34,12 @@ final class SchemaInventory
         public readonly array $objects,
         public readonly bool $routinesCaptured = false,
         public readonly bool $eventsCaptured = false,
+        public readonly bool $triggersCaptured = false,
     ) {}
 
-    public function withCaptured(bool $routines, bool $events): self
+    public function withCaptured(bool $routines, bool $events, bool $triggers): self
     {
-        return new self($this->user, $this->takenAt, $this->binlogRestrictsCreators, $this->protectsSystemUsers, $this->objects, $routines, $events);
+        return new self($this->user, $this->takenAt, $this->binlogRestrictsCreators, $this->protectsSystemUsers, $this->objects, $routines, $events, $triggers);
     }
 
     /** @return array<string, array> objects of the given kinds, keyed by kind, type and name */

@@ -95,16 +95,23 @@ bisa dibuat ulang dari dump, atau yang terbukti dibuat setelah dump diambil.
 
 Sebelum men-drop apa pun, `master:backup-restore` menolak (exit code `1`) dump
 yang tidak diakhiri marker `-- Dump completed`, dan akun yang pasti gagal
-mengimpornya: butuh `CREATE`, `DROP`, `ALTER`, `INSERT`, `LOCK TABLES`, plus
-`CREATE VIEW`/`TRIGGER` dan hak atas `DEFINER` sesuai isi dump.
+mengimpornya: butuh `CREATE`, `DROP`, `ALTER`, `INSERT`, `LOCK TABLES`, `TRIGGER`, plus
+`CREATE VIEW` dan hak atas `DEFINER` sesuai isi dump.
 `master:patch-apply` menjalankan pemeriksaan yang sama **sebelum** menulis file
 atau menjalankan migration, sehingga patch yang tidak mungkin di-rollback
 ditolak sejak awal.
 
-Akun tanpa privilege `TRIGGER` tidak bisa melihat trigger sama sekali: trigger
-yang ada tidak ikut di dump dan **hilang** saat restore. Kedua command memberi
-peringatan; berikan privilege `TRIGGER` ke akun tersebut kalau database memakai
-trigger.
+Privilege `TRIGGER` pada seluruh database **wajib** (diberikan langsung, bukan
+lewat role MySQL atau per tabel), walaupun database tidak memakai trigger: tanpa
+itu trigger tidak terlihat, tidak ikut di dump, dan akan hilang saat restore.
+Kedua command menolak jalan tanpanya. Backup harian tetap jalan dengan peringatan
+di log, tetapi dump seperti itu ditolak saat restore kalau ada trigger lama yang
+tidak tercatat di dalamnya — juga setelah privilege diberikan.
+
+Catatan kompatibilitas: dump lama yang dibuat di host dengan opsi `skip-comments`
+tidak punya marker `-- Dump completed`, sehingga ditolak. Pemeriksaan sebelum
+restore/patch membaca seluruh dump tiga kali lagi (empat untuk dump lama pada
+database yang memakai trigger); perhitungkan waktunya untuk database besar.
 
 Koneksi `tenant` di-resolve persis seperti Laravel (termasuk key `url` dan
 `read`/`write`). Koneksi dengan lebih dari satu write host ditolak, karena

@@ -10,6 +10,8 @@ use RuntimeException;
  * C4: tables and views are dropped before the import, so nothing a
  * since-undone migration created survives next to the restored schema. The
  * dump always recreates every table and view, so dropping all of them is safe.
+ * Their triggers go with them, and mysqldump silently leaves out triggers the
+ * account may not see: a restore that could lose one is refused.
  *
  * Routines and events are different: whether the dump recreates them depends
  * on what the account that took it was allowed to read. They are only dropped
@@ -54,7 +56,7 @@ class DatabaseRestoreService
     public function assertRestorable(string $filename): array
     {
         $plan = $this->plan($filename);
-        $limitations = $plan->result->warnings;
+        $limitations = [];
 
         foreach (['ROUTINE', 'EVENT'] as $kind) {
             $names = array_column($plan->inventory?->objects($kind) ?? [], 'name');
@@ -86,11 +88,7 @@ class DatabaseRestoreService
 
         $this->assertImportPermitted($dumped, $current, $grants);
 
-        $warnings = [];
-
-        if ($grants->allows('TRIGGER') === false) {
-            $warnings[] = 'The database account lacks the TRIGGER privilege, so it cannot see whether tables have triggers. Any that exist are not in the backup, and a restore or rollback removes them.';
-        }
+        $this->assertTriggersInDump($file, $dumped, $current);
 
         return new RestorePlan(
             $file,
@@ -100,7 +98,7 @@ class DatabaseRestoreService
             $tables,
             $views,
             $dumped === null ? [] : $this->createdSince($dumped, $current),
-            new RestoreResult($this->unrestorable($dumped, $current), $warnings),
+            new RestoreResult($this->unrestorable($dumped, $current)),
         );
     }
 
@@ -170,10 +168,6 @@ class DatabaseRestoreService
             $privileges[] = 'CREATE VIEW';
         }
 
-        if ($dumped?->objects('TRIGGER')) {
-            $privileges[] = 'TRIGGER';
-        }
-
         if ($dumped?->routinesCaptured && $dumped->objects('ROUTINE')) {
             array_push($privileges, 'CREATE ROUTINE', 'ALTER ROUTINE');
             $recreated += $dumped->objects('ROUTINE');
@@ -185,6 +179,12 @@ class DatabaseRestoreService
         }
 
         $missing = array_values(array_filter($privileges, fn (string $privilege) => $grants->allows($privilege) === false));
+
+        // Fail closed, also when it cannot be judged (a MySQL role, a grant on
+        // single tables): without it triggers are invisible, not absent.
+        if ($grants->allows('TRIGGER') !== true) {
+            $missing[] = 'TRIGGER, granted directly on the whole database (without it, existing triggers cannot be seen, are missing from backups, and would be lost)';
+        }
 
         $foreign = array_filter($recreated, fn (array $object) => $object['definer'] !== $current->user);
 
@@ -200,9 +200,49 @@ class DatabaseRestoreService
 
         if ($missing !== []) {
             throw new RuntimeException(
-                "the database account {$current->user} could not import this dump, so nothing was dropped. Missing privileges: ".implode('; ', $missing)
+                "the database account {$current->user} could not safely restore this dump, so nothing was dropped. Missing privileges: ".implode('; ', $missing)
             );
         }
+    }
+
+    /**
+     * Holding TRIGGER now does not mean the account that took the dump did.
+     * Dropping the tables would destroy every trigger such a dump lacks.
+     */
+    private function assertTriggersInDump(string $file, ?SchemaInventory $dumped, SchemaInventory $current): void
+    {
+        if ($dumped?->triggersCaptured) {
+            return;
+        }
+
+        // One created after the dump is supposed to go.
+        $atRisk = array_filter(
+            array_diff_key($current->objects('TRIGGER'), $dumped?->objects('TRIGGER') ?? []),
+            fn (array $trigger) => $dumped === null || $trigger['created'] < $dumped->takenAt,
+        );
+
+        if ($atRisk === [] || ($dumped === null && $this->containsTriggers($file))) {
+            return;
+        }
+
+        throw new RuntimeException(
+            'nothing was dropped, because this dump was taken without seeing these existing triggers and restoring it would lose them: '
+            .implode(', ', array_column($atRisk, 'name'))
+            .'. Use a dump taken with the TRIGGER privilege, or save their definitions, drop them yourself and retry'
+        );
+    }
+
+    /**
+     * For a dump without an inventory: containing any trigger proves the
+     * account could see them. Row data cannot match, as mysqldump escapes the
+     * newline that would have to precede it.
+     */
+    private function containsTriggers(string $file): bool
+    {
+        return $this->runner->run(['bash', '-c', sprintf(
+            "gunzip -c %s 2>/dev/null | LC_ALL=C grep -aiqE '^/\*!50003 CREATE\*/ .*TRIGGER '",
+            escapeshellarg($file),
+        )])->successful();
     }
 
     /**

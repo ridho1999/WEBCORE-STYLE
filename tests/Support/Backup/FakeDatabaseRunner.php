@@ -99,6 +99,7 @@ final class FakeDatabaseRunner implements ProcessRunnerContract
             $command[0] === 'gunzip' => 'integrity',
             $command[0] === 'bash' && str_contains($command[2], 'head -c') => 'head',
             $command[0] === 'bash' && str_contains($command[2], 'tail -c') => 'tail',
+            $command[0] === 'bash' && str_contains($command[2], 'grep') => 'find-triggers',
             $command[0] === 'bash' && str_contains($command[2], 'mysql') => 'import',
             $command[0] === 'mysql' && $sql === 'SHOW FULL TABLES' => 'tables',
             $command[0] === 'mysql' && $sql === 'SHOW GRANTS' => 'grants',

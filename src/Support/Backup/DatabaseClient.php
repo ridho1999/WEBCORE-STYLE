@@ -105,7 +105,7 @@ final class DatabaseClient
                 FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE();
             SELECT 'VIEW', '', HEX(TABLE_NAME), '', '', HEX(DEFINER), 1
                 FROM information_schema.VIEWS WHERE TABLE_SCHEMA = DATABASE();
-            SELECT 'TRIGGER', '', HEX(TRIGGER_NAME), '', '', HEX(DEFINER), 1
+            SELECT 'TRIGGER', '', HEX(TRIGGER_NAME), IFNULL(CREATED, ''), '', HEX(DEFINER), 1
                 FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE();
             SQL, 'existing stored routines and events');
 

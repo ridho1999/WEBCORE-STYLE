@@ -38,7 +38,7 @@ class BackupRestore extends Command
 
                 $this->safeOutput('info', 'Database restored from '.$this->argument('file'));
 
-                foreach ([...$result->unrestored, ...$result->warnings] as $notice) {
+                foreach ($result->unrestored as $notice) {
                     $this->safeOutput('warn', 'Note: '.$notice);
                 }
 

@@ -29,8 +29,8 @@ class RealDatabaseRollbackTest extends TestCase
 {
     private const PASSWORD = 'tenant-pw';
 
-    /** Least-privilege account: may run patches, but has no routine, event or trigger rights. */
-    private const LIMITED = 'SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, LOCK TABLES, CREATE VIEW, SHOW VIEW, EXECUTE';
+    /** Least-privilege account: may run patches, but has no routine or event rights. */
+    private const LIMITED = 'SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, LOCK TABLES, CREATE VIEW, SHOW VIEW, TRIGGER, EXECUTE';
 
     private PDO $admin;
 
@@ -541,13 +541,85 @@ class RealDatabaseRollbackTest extends TestCase
         $this->assertSame(['original'], $this->customers());
     }
 
-    public function test_an_operator_is_warned_when_triggers_cannot_be_seen_by_the_account(): void
+    /**
+     * Without TRIGGER the account cannot see triggers: mysqldump leaves them
+     * out without an error, and dropping the tables destroys them.
+     */
+    public function test_patch_is_refused_when_the_account_cannot_see_triggers(): void
     {
-        $this->grant(self::LIMITED);
+        $this->grant(str_replace(', TRIGGER', '', self::LIMITED));
+        $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
 
-        [, $output] = $this->applyPatch("DB::statement('CREATE TABLE fine (id INT)');");
+        [$exit, $output] = $this->applyPatch("DB::statement(\"UPDATE customers SET name = 'corrupted'\"); throw new RuntimeException('forced failure');");
 
-        $this->assertStringContainsString('TRIGGER', $output);
+        $this->assertSame(['audit_trigger'], $this->triggers(), $output);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('no files were touched', $output);
+        $this->assertStringContainsString('Missing privileges: TRIGGER', $output);
+        $this->assertStringNotContainsString('Rollback succeeded', $output);
+        $this->assertSame(['original'], $this->customers());
+    }
+
+    public function test_restore_is_refused_when_the_account_cannot_see_triggers(): void
+    {
+        $this->grant(str_replace(', TRIGGER', '', self::LIMITED));
+        $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
+        $this->assertSame(0, $this->runArtisan('master:backup-database')[0]);
+
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $this->newestBackup()]);
+
+        $this->assertSame(['audit_trigger'], $this->triggers(), $output);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('Missing privileges: TRIGGER', $output);
+    }
+
+    /** Granting TRIGGER afterwards does not put the triggers into a dump taken before. */
+    public function test_a_dump_taken_without_trigger_visibility_is_refused_after_the_grant_too(): void
+    {
+        $this->grant(str_replace(', TRIGGER', '', self::LIMITED));
+        $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
+        sleep(1);
+        $this->assertSame(0, $this->runArtisan('master:backup-database')[0]);
+        $this->grant('TRIGGER');
+
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $this->newestBackup()]);
+
+        $this->assertSame(['audit_trigger'], $this->triggers(), $output);
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString('audit_trigger', $output);
+
+        // Nothing at risk any more: created after the dump, so removing it is correct.
+        $this->inBank('DROP TRIGGER audit_trigger', 'CREATE TRIGGER newer_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
+        [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => $this->newestBackup()]);
+        $this->assertSame(0, $exit, $output);
+        $this->assertSame([], $this->triggers());
+    }
+
+    /** A dump from before inventories existed is judged by whether it contains any trigger. */
+    public function test_an_older_dump_is_refused_only_when_it_contains_none_of_the_existing_triggers(): void
+    {
+        $this->grantFullAccess();
+        $this->inBank('CREATE TRIGGER audit_trigger BEFORE INSERT ON customers FOR EACH ROW SET NEW.id = NEW.id');
+        mkdir(config('master.backup.path'), 0700, true);
+
+        foreach (['--skip-triggers' => 1, '--triggers' => 0] as $option => $expected) {
+            $dump = shell_exec(sprintf(
+                'MYSQL_PWD=%s %s --host %s --port %d --user %s --comments --single-transaction %s %s 2>/dev/null',
+                escapeshellarg(self::PASSWORD),
+                escapeshellarg(config('master.backup.mysqldump_path')),
+                escapeshellarg(getenv('MASTER_TEST_DB_HOST')),
+                $this->port(),
+                escapeshellarg($this->user),
+                $option,
+                escapeshellarg($this->bank),
+            ));
+            file_put_contents(config('master.backup.path').'/legacy.sql.gz', gzencode($dump));
+
+            [$exit, $output] = $this->runArtisan('master:backup-restore', ['file' => 'legacy.sql.gz']);
+
+            $this->assertSame($expected, $exit, $output);
+            $this->assertSame(['audit_trigger'], $this->triggers(), $output);
+        }
     }
 
     /**

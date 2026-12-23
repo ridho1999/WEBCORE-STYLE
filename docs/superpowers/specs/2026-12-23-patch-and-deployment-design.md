@@ -86,7 +86,9 @@ Payload `files/` HANYA berisi isi file untuk `changed_files` + `added_files` (fi
 
 ### 2. `PatchBuildService` (portal-provisioning) — murni diffing, tanpa membangun ulang apa pun
 
-`PatchBuildService::build(string $fromBuildPath, string $toBuildPath, string $fromVersion, string $toVersion, string $changelog): string` menerima DUA path direktori build yang SUDAH ADA di disk (hasil `PackageBuilderService::build()` sebelumnya, biasanya dari dua waktu build berbeda untuk bank yang sama) dan mengembalikan path file `.zip` yang dihasilkan di `storage_path('app/patches/...')`.
+`PatchBuildService::build(string $fromBuildPath, string $toBuildPath, string $changelog): string` menerima DUA path direktori build yang SUDAH ADA di disk (hasil `PackageBuilderService::build()` sebelumnya, biasanya dari dua waktu build berbeda untuk bank yang sama) dan mengembalikan path file `.zip` yang dihasilkan di `storage_path('app/patches/...')`.
+
+**`from_version`/`to_version` TIDAK diterima sebagai argumen terpisah** — keduanya dibaca langsung dari `version` key di `{$fromBuildPath}/vendor-master/composer.json` dan `{$toBuildPath}/vendor-master/composer.json` (persis file yang sama distempel `installedMasterVersion()` di `PackageBuilderService::buildVendorMasterComposerJsonContents()`, Plan 5). Ini satu sumber kebenaran: operator tidak bisa salah ketik versi yang tidak cocok dengan kode yang sebenarnya dibundel di path itu — kalau mau, file itu SENDIRI yang menyatakan versinya, bukan parameter CLI terpisah yang bisa meleset dari isi sebenarnya.
 
 **Ruling: hanya menerima build yang `bundle_encoded_master = true` (punya folder `vendor-master/`)** — kalau salah satu dari dua path yang diberikan tidak punya `vendor-master/src`, service menolak dengan pesan jelas ("build ini tidak membundel MASTER, tidak ada yang bisa didiff untuk patch MASTER"), karena build non-bundled hanya berisi 4 file konfigurasi tanpa source MASTER sama sekali — tidak ada dasar untuk membuat patch MASTER darinya.
 

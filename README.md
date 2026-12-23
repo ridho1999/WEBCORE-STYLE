@@ -272,9 +272,15 @@ monitoring lain yang kompatibel dengan log channel Laravel):
 ],
 ```
 
-Package ini **sengaja tidak melakukan wiring ini sendiri** — package tidak bisa (dan
-tidak seharusnya) mengedit `bootstrap/app.php`/`config/logging.php` milik aplikasi
-host. Kode lain di MASTER yang ingin melaporkan crash cukup resolve
-`CrashReporterContract` dari container dan panggil `report()`-nya; task ini sendiri
-tidak memanggilnya dari task lain di plan ini — murni extension point untuk dipakai
-kode berikutnya.
+Package ini **sengaja tidak menambahkan `sentry/sentry-laravel` sebagai dependency**
+dan **tidak mengedit** `bootstrap/app.php`/`config/logging.php` milik aplikasi host —
+keduanya tetap murni urusan konfigurasi bank itu sendiri, bukan kode package.
+
+Yang package ini LAKUKAN secara otomatis: `MasterServiceProvider::boot()` mendaftarkan
+`CrashReporterContract` lewat `reportable()` milik exception handler aplikasi host, jadi
+setiap exception yang ter-report lewat alur normal Laravel (termasuk yang sudah lolos
+filter `$dontReport`/`shouldReport()` bawaan aplikasi host) otomatis terkirim ke
+`report()` — tidak perlu kode tambahan di modul mana pun untuk memicunya. Context yang
+dikirim hanya metadata teknis (`bank_code`, `master_version`), tidak pernah data
+bisnis/nasabah. Kegagalan `report()` (mis. channel `crash` tidak bisa ditulis) ditangkap
+secara lokal dan tidak pernah membuat exception kedua yang tidak tertangani.

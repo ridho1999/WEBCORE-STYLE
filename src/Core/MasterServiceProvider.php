@@ -26,6 +26,7 @@ use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\ServiceProvider;
 
@@ -61,8 +62,7 @@ class MasterServiceProvider extends ServiceProvider
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
 
-        // Standalone extension point (belum dikonsumsi task manapun di plan ini):
-        // hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
+        // Hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
         // channel itu sendiri di config/logging.php miliknya — supaya
         // Log::channel('crash') di LogCrashReporter selalu bisa resolve tanpa
         // package ini pernah menimpa konfigurasi logging host yang sudah ada.
@@ -73,6 +73,39 @@ class MasterServiceProvider extends ServiceProvider
                 'level' => 'error',
             ]]);
         }
+
+        // Wires CrashReporterContract (bound above in register(), previously a
+        // standalone extension point nothing called automatically) into the
+        // host app's real exception reporting. reportable() closures run
+        // inside Handler::report(), AFTER Laravel's own shouldReport()/
+        // $dontReport filtering has already decided this exception is worth
+        // reporting at all — so routine ValidationException/404s a host app
+        // already excludes are skipped for free, no filtering logic needed
+        // here. Context is technical metadata only (bank_code, master_version)
+        // — never request body/query/model data — matching the principle
+        // already established for master:report-status and audit trail.
+        // Deliberately NOT a new sentry/sentry-laravel dependency: see the
+        // rejected-approach note in
+        // docs/superpowers/specs/2026-12-23-onprem-encryption-observability-design.md
+        // ("auto-wiring an SDK into the HOST app's exception handler from
+        // inside a package can't be verified without a real app"). Sentry
+        // self-hosted is still reachable, same as before: point the 'crash'
+        // channel's driver at it in the bank's own config/logging.php.
+        // The report() call itself is wrapped in try/catch — a broken or
+        // unreachable crash reporter must never become a second unhandled
+        // exception on top of the one actually being reported. error_log()
+        // (not the Log facade) is the fallback specifically so this failure
+        // path never re-enters Laravel's own logging/exception stack.
+        $this->app->make(ExceptionHandler::class)->reportable(function (\Throwable $e): void {
+            try {
+                $this->app->make(CrashReporterContract::class)->report($e, [
+                    'bank_code' => $this->app->make(BankConfig::class)->code(),
+                    'master_version' => InstalledMasterVersion::current(),
+                ]);
+            } catch (\Throwable $reportingFailure) {
+                error_log('CrashReporterContract::report() failed: '.$reportingFailure->getMessage());
+            }
+        });
 
         // Same fill-in-if-unset style as the 'crash' log channel above: host
         // app can override any of these in its own config, otherwise these

@@ -7,6 +7,7 @@ use CoreBank\Master\Support\Backup\ProcessRunResult;
 use CoreBank\Master\Support\Backup\SymfonyProcessRunner;
 use CoreBank\Master\Support\Patch\InstalledMasterVersion;
 use CoreBank\Master\Tests\TestCase;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use ZipArchive;
 
@@ -151,6 +152,62 @@ class PatchApplyTest extends TestCase
 
                 if ($command[0] === 'tar' && ($command[1] ?? null) === '-xzf') {
                     return new ProcessRunResult(1, '', 'simulated tar extraction failure');
+                }
+
+                return $this->real->run($command, $env);
+            }
+        };
+    }
+
+    /**
+     * I5 (round-3 fix): wraps fakeRunner()'s behavior, but additionally
+     * probes the SAME lock file — from a second, independent
+     * open-file-description, exactly as a genuinely external process
+     * attempting its own backup/restore/patch operation would — the instant
+     * the file-snapshot `tar -xzf` restore runs during rollback(). This is
+     * specifically what proves the lock is held CONTINUOUSLY THROUGH
+     * ROLLBACK, not just through the success path: a mutant that released
+     * the lock just before calling rollback() would make this probe
+     * successfully acquire a second lock (LOCK_WAS_FREE), failing the
+     * test — whereas the existing lock-continuity test (which never
+     * triggers a rollback at all) would stay green against that same
+     * mutant.
+     */
+    private function fakeRunnerProbingLockDuringRollback(string $lockPath, string $probeResultFile): ProcessRunnerContract
+    {
+        return new class($lockPath, $probeResultFile) implements ProcessRunnerContract
+        {
+            public array $calls = [];
+
+            private SymfonyProcessRunner $real;
+
+            public function __construct(private readonly string $lockPath, private readonly string $probeResultFile)
+            {
+                $this->real = new SymfonyProcessRunner();
+            }
+
+            public function run(array $command, array $env = []): ProcessRunResult
+            {
+                $this->calls[] = ['command' => $command, 'env' => $env];
+
+                $isDatabaseCommand = in_array($command[0], ['mysqldump', 'mysql', 'gunzip'], true)
+                    || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'));
+
+                if ($isDatabaseCommand) {
+                    return new ProcessRunResult(0, 'dump-data');
+                }
+
+                if ($command[0] === 'tar' && ($command[1] ?? null) === '-xzf') {
+                    $probe = fopen($this->lockPath, 'c');
+                    $gotLock = flock($probe, LOCK_EX | LOCK_NB);
+
+                    if ($gotLock) {
+                        flock($probe, LOCK_UN);
+                    }
+
+                    fclose($probe);
+
+                    file_put_contents($this->probeResultFile, $gotLock ? 'LOCK_WAS_FREE' : 'LOCK_WAS_HELD');
                 }
 
                 return $this->real->run($command, $env);
@@ -673,5 +730,302 @@ class PatchApplyTest extends TestCase
         $this->assertTrue(
             collect($commands)->contains(fn ($command) => $command[0] === 'mysql' || ($command[0] === 'bash' && str_contains($command[2] ?? '', 'mysql'))),
         );
+    }
+
+    /**
+     * I5 (round-3 fix, C2 regression coverage): proves the lock is held
+     * CONTINUOUSLY THROUGH THE ROLLBACK ITSELF, not merely through the
+     * success path — see fakeRunnerProbingLockDuringRollback()'s own
+     * docblock for why this specifically catches a mutant that the existing
+     * (success-path-only) lock-continuity test does not.
+     */
+    public function test_patch_apply_holds_the_lock_continuously_through_rollback(): void
+    {
+        $backupPath = sys_get_temp_dir().'/patch-apply-backup-'.uniqid();
+        config(['master.backup.path' => $backupPath]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        $originalContent = '<?php // original content';
+        file_put_contents($installRoot.'/src/Services/Foo.php', $originalContent);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $probeResultFile = sys_get_temp_dir().'/patch-apply-rollback-lock-probe-'.uniqid().'.txt';
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            changedFiles: [['path' => 'src/Services/Foo.php', 'from_sha256' => hash('sha256', $originalContent), 'to_sha256' => hash('sha256', 'new content')]],
+            newMigrations: ['9999_01_01_000006_broken_for_rollback_lock_probe.php'],
+            extraPayloadFiles: ['src/Services/Foo.php' => 'new content'],
+            migrationPayload: [
+                '9999_01_01_000006_broken_for_rollback_lock_probe.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('simulated failure to force rollback for the lock-probe test');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $lockPath = rtrim($backupPath, '/').'/.lock';
+        $runner = $this->fakeRunnerProbingLockDuringRollback($lockPath, $probeResultFile);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
+
+        $this->assertFileExists($probeResultFile);
+        $this->assertSame('LOCK_WAS_HELD', file_get_contents($probeResultFile));
+    }
+
+    /**
+     * N1 (Critical, round-3 fix): a broken log sink must never turn an
+     * already-genuinely-successful apply (migrations ran, version recorded)
+     * into a reported failure — previously, recordInstalledVersion() ran
+     * BEFORE the Log::info() call in the same try block, so a logging
+     * failure there would trigger a full rollback AFTER the version file had
+     * already been bumped to the new version, permanently desyncing the two.
+     */
+    public function test_patch_apply_succeeds_and_keeps_the_recorded_version_even_when_logging_the_success_message_fails(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        config(['master.patch.version_file' => sys_get_temp_dir().'/patch-apply-version-'.uniqid().'.json']);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        $originalFoo = '<?php // original content';
+        file_put_contents($installRoot.'/src/Services/Foo.php', $originalFoo);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $updatedFoo = '<?php // updated content';
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            changedFiles: [['path' => 'src/Services/Foo.php', 'from_sha256' => hash('sha256', $originalFoo), 'to_sha256' => hash('sha256', $updatedFoo)]],
+            extraPayloadFiles: ['src/Services/Foo.php' => $updatedFoo],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        Log::shouldReceive('info')->andThrow(new \RuntimeException('simulated broken log sink'));
+
+        $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(0);
+
+        $this->assertSame($updatedFoo, file_get_contents($installRoot.'/src/Services/Foo.php'));
+        $this->assertSame('99.0.0', trim(file_get_contents(config('master.patch.version_file'))));
+    }
+
+    /**
+     * N1 (Critical, round-3 fix): rollback() itself used to call Log::error()
+     * UNGUARDED, before it had restored anything — a broken log sink would
+     * throw straight out of rollback() uncaught, skipping the entire
+     * rollback outright and leaving the DB/files/migrations broken with no
+     * "ROLLBACK INCOMPLETE" message at all. Every Log call on the rollback
+     * path must be unable to prevent the actual restore/cleanup logic from
+     * running.
+     */
+    public function test_patch_apply_completes_the_rollback_even_when_every_log_call_fails(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        $originalContent = '<?php // original content before the failed patch';
+        file_put_contents($installRoot.'/src/Services/Foo.php', $originalContent);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            changedFiles: [['path' => 'src/Services/Foo.php', 'from_sha256' => hash('sha256', $originalContent), 'to_sha256' => hash('sha256', 'broken content')]],
+            newMigrations: ['9999_01_01_000007_broken_migration_for_log_test.php'],
+            extraPayloadFiles: ['src/Services/Foo.php' => 'broken content'],
+            migrationPayload: [
+                '9999_01_01_000007_broken_migration_for_log_test.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('simulated mid-apply migration failure');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        Log::shouldReceive('error')->andThrow(new \RuntimeException('simulated broken log sink'));
+
+        $this->artisan('master:patch-apply', ['path' => $zip])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('Rollback succeeded');
+
+        $this->assertSame($originalContent, file_get_contents($installRoot.'/src/Services/Foo.php'));
+        $this->assertFileDoesNotExist($installRoot.'/database/migrations/9999_01_01_000007_broken_migration_for_log_test.php');
+    }
+
+    /**
+     * Minor finding (round-3 fix): a target that is already a symlink must
+     * be refused outright — restoring it on rollback would only restore the
+     * link itself, never whatever it used to point to.
+     */
+    public function test_patch_apply_rejects_a_target_that_is_an_existing_symlink(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-test-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot.'/src/Services', 0755, true);
+        $realTarget = sys_get_temp_dir().'/patch-apply-symlink-target-'.uniqid().'.php';
+        file_put_contents($realTarget, '<?php // outside install_path');
+        symlink($realTarget, $installRoot.'/src/Services/Foo.php');
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            changedFiles: [['path' => 'src/Services/Foo.php', 'from_sha256' => hash('sha256', 'whatever'), 'to_sha256' => hash('sha256', 'new content')]],
+            extraPayloadFiles: ['src/Services/Foo.php' => 'new content'],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $zip])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('symlink');
+
+        $this->assertSame([], $runner->calls);
+        $this->assertSame('<?php // outside install_path', file_get_contents($realTarget));
+    }
+
+    /**
+     * Minor finding (round-3 fix): a directory created only to hold a
+     * newly-added file must not be left behind, empty, after that file is
+     * deleted during rollback.
+     */
+    public function test_patch_apply_removes_empty_directories_left_behind_by_a_rolled_back_patch(): void
+    {
+        config(['master.backup.path' => sys_get_temp_dir().'/patch-apply-backup-'.uniqid()]);
+        $installRoot = sys_get_temp_dir().'/patch-apply-install-'.uniqid();
+        mkdir($installRoot, 0755, true);
+        config(['master.patch.install_path' => $installRoot]);
+
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(
+            fromVersion: $installed,
+            toVersion: '99.0.0',
+            addedFiles: [['path' => 'src/BrandNewModule/Feature.php', 'to_sha256' => hash('sha256', '<?php // new module')]],
+            newMigrations: ['9999_01_01_000008_broken_for_empty_dir_test.php'],
+            extraPayloadFiles: ['src/BrandNewModule/Feature.php' => '<?php // new module'],
+            migrationPayload: [
+                '9999_01_01_000008_broken_for_empty_dir_test.php' => <<<'PHP'
+                <?php
+
+                use Illuminate\Database\Migrations\Migration;
+
+                return new class extends Migration
+                {
+                    public $withinTransaction = false;
+
+                    public function up(): void
+                    {
+                        throw new RuntimeException('simulated failure to force rollback for the empty-directory test');
+                    }
+                };
+                PHP,
+            ],
+        );
+
+        $runner = $this->fakeRunner(0, 'dump-data');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:patch-apply', ['path' => $zip])->assertExitCode(1);
+
+        $this->assertFileDoesNotExist($installRoot.'/src/BrandNewModule/Feature.php');
+        $this->assertDirectoryDoesNotExist($installRoot.'/src/BrandNewModule');
+        // install_path itself (and database/migrations, still used by the
+        // package's own pre-existing migrations) must never be removed.
+        $this->assertDirectoryExists($installRoot);
+    }
+
+    /**
+     * N5 (Important, round-3 fix): a different port on an otherwise
+     * identical host+database must be treated as a genuine mismatch — the
+     * round-2 comparison ignored port entirely.
+     */
+    public function test_resolve_migrate_database_option_fails_loudly_when_only_the_port_differs(): void
+    {
+        config(['database.connections.some_other_real_connection' => [
+            'driver' => 'mysql',
+            'host' => '127.0.0.1',
+            'port' => 3307,
+            'database' => 'bank_demo',
+        ]]);
+
+        $command = new \CoreBank\Master\Console\Commands\PatchApply();
+        $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
+        $method->setAccessible(true);
+
+        $originalDefault = config('database.default');
+        config(['database.default' => 'some_other_real_connection']);
+
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessageMatches('/different databases/');
+            $method->invoke($command);
+        } finally {
+            config(['database.default' => $originalDefault]);
+        }
+    }
+
+    /**
+     * N5 (Important, round-3 fix): when the default connection IS fully
+     * resolvable (a real, networked connection) but the tenant connection is
+     * NOT, the round-2 code silently returned null — "fails open" — letting
+     * migrate proceed against a connection we have no way to compare against
+     * the one backup/restore always act on. This must fail CLOSED instead.
+     */
+    public function test_resolve_migrate_database_option_fails_closed_when_the_tenant_connection_cannot_be_resolved_but_default_can(): void
+    {
+        config(['database.connections.some_other_real_connection' => [
+            'driver' => 'mysql',
+            'host' => '127.0.0.1',
+            'database' => 'bank_demo',
+        ]]);
+        config(['database.connections.tenant' => ['username' => 'root', 'password' => 'secret']]);
+
+        $command = new \CoreBank\Master\Console\Commands\PatchApply();
+        $method = new \ReflectionMethod($command, 'resolveMigrateDatabaseOption');
+        $method->setAccessible(true);
+
+        $originalDefault = config('database.default');
+        config(['database.default' => 'some_other_real_connection']);
+
+        try {
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessageMatches('/cannot verify/');
+            $method->invoke($command);
+        } finally {
+            config(['database.default' => $originalDefault]);
+        }
     }
 }

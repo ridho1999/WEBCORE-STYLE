@@ -3,7 +3,7 @@
 namespace CoreBank\Master\Console\Commands;
 
 use CoreBank\Master\Core\BankConfig;
-use Composer\InstalledVersions;
+use CoreBank\Master\Support\Patch\InstalledMasterVersion;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -42,7 +42,13 @@ class ReportFeatureStatus extends Command
                 ->post(
                     rtrim($baseUrl, '/').'/api/banks/'.app(BankConfig::class)->code().'/feature-status',
                     [
-                        'master_version' => InstalledVersions::getPrettyVersion('core-bank/master'),
+                        // Minor finding: read the same tracked version file
+                        // master:patch-apply writes to (falling back to
+                        // Composer only when it's absent), same precedence as
+                        // InstalledMasterVersion::current()'s own callers —
+                        // otherwise this report would keep claiming the
+                        // pre-patch version forever after any patch-apply.
+                        'master_version' => InstalledMasterVersion::current(),
                         'features' => $features,
                     ],
                 );

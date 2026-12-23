@@ -56,6 +56,24 @@ class ReportFeatureStatusTest extends TestCase
         $this->artisan('master:report-status')->assertExitCode(0);
     }
 
+    /**
+     * Minor finding (round 3): this command must read the SAME tracked
+     * version file master:patch-apply writes to, falling back to Composer
+     * only when it's absent — otherwise it would keep reporting the
+     * pre-patch version forever after any successful patch-apply.
+     */
+    public function test_sends_the_tracked_version_file_contents_as_master_version_when_present(): void
+    {
+        config(['services.portal.base_url' => 'https://portal.test', 'services.portal.token' => 'test-token']);
+        config(['master.patch.version_file' => sys_get_temp_dir().'/report-status-version-'.uniqid().'.json']);
+        file_put_contents(config('master.patch.version_file'), '42.5.0');
+        Http::fake(['*' => Http::response(['status' => 'ok'], 200)]);
+
+        $this->artisan('master:report-status')->assertExitCode(0);
+
+        Http::assertSent(fn ($request) => $request['master_version'] === '42.5.0');
+    }
+
     public function test_registers_itself_on_the_scheduler_every_fifteen_minutes(): void
     {
         $events = $this->app->make(Schedule::class)->events();

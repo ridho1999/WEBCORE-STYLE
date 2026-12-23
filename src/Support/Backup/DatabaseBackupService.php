@@ -40,7 +40,9 @@ class DatabaseBackupService
         $result = $this->runner->run($command, ['MYSQL_PWD' => $connection['password'] ?? '']);
 
         if (! $result->successful()) {
-            throw new RuntimeException('mysqldump exited with a non-zero status; no backup file was written');
+            throw new RuntimeException(
+                'mysqldump exited with a non-zero status; no backup file was written ('.$this->describeProcessFailure($result).')'
+            );
         }
 
         $file = $path.'/'.app(BankConfig::class)->code().'-'.now()->format('Y_m_d_His').'.sql.gz';
@@ -107,6 +109,18 @@ class DatabaseBackupService
         $command[] = $connection['database'];
 
         return $command;
+    }
+
+    /**
+     * N4: preserve the failing process's exit code and stderr/stdout through
+     * to the exception message — the operator debugging a failed backup
+     * otherwise has nothing to diagnose the actual root cause from.
+     */
+    private function describeProcessFailure(ProcessRunResult $result): string
+    {
+        $detail = trim($result->errorOutput) !== '' ? trim($result->errorOutput) : trim($result->output);
+
+        return 'exit code '.$result->exitCode.($detail !== '' ? ": {$detail}" : '');
     }
 
     private function sweepRetention(string $path, string $justWritten): void

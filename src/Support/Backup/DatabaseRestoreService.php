@@ -37,6 +37,22 @@ class DatabaseRestoreService
             throw new RuntimeException('invalid backup file: must exist inside the configured backup directory');
         }
 
+        // N3: a patch-apply file-snapshot tar.gz (written by PatchApply's own
+        // rollback mechanism, see PatchApply::snapshotFiles()) lives in this
+        // SAME directory and also passes `gunzip -t` (both are simply gzip
+        // streams) — restoring one here would drop every table in the
+        // database and then fail outright importing a tar archive as SQL,
+        // where the previous code failed only AFTER already dropping
+        // everything. Dumps and snapshots use distinct, well-known filename
+        // patterns (see DatabaseBackupService::backup() and
+        // PatchApply::$snapshotPath), so refuse anything that doesn't match
+        // a genuine dump's pattern before touching the database at all.
+        if (! preg_match('/\.sql\.gz$/', $filename) || str_starts_with(basename($filename), 'patch-file-snapshot-')) {
+            throw new RuntimeException(
+                "refusing to restore \"{$filename}\": expected a database dump (*.sql.gz), not a file snapshot or other archive"
+            );
+        }
+
         $connection = config('database.connections.tenant');
 
         // Fail loudly instead of silently falling back to root@127.0.0.1 with
@@ -53,7 +69,7 @@ class DatabaseRestoreService
         $integrity = $this->runner->run(['gunzip', '-t', $candidate]);
 
         if (! $integrity->successful()) {
-            throw new RuntimeException('backup file is corrupt or truncated');
+            throw new RuntimeException('backup file is corrupt or truncated ('.$this->describeProcessFailure($integrity).')');
         }
 
         // C4: drop every table currently in the database BEFORE importing the
@@ -80,52 +96,106 @@ class DatabaseRestoreService
         $result = $this->runner->run(['bash', '-c', $shell], ['MYSQL_PWD' => $connection['password'] ?? '']);
 
         if (! $result->successful()) {
-            throw new RuntimeException('mysql exited with a non-zero status while restoring the dump');
+            throw new RuntimeException('mysql exited with a non-zero status while restoring the dump ('.$this->describeProcessFailure($result).')');
         }
     }
 
     /**
-     * Enumerates every table in the tenant database via `mysql ... --execute
-     * "SHOW TABLES"` (through the same ProcessRunnerContract as everything
-     * else here, so this stays fakeable in tests the same way) and drops them
-     * all in one statement. FOREIGN_KEY_CHECKS is disabled for the duration so
-     * table drop order never matters.
+     * Enumerates every table AND view in the tenant database via `mysql ...
+     * --execute "SHOW FULL TABLES"` (through the same ProcessRunnerContract
+     * as everything else here, so this stays fakeable in tests the same way)
+     * and drops them all in one statement. FOREIGN_KEY_CHECKS is disabled for
+     * the duration so table drop order never matters.
+     *
+     * N2: SHOW FULL TABLES (not plain SHOW TABLES) and a separate DROP VIEW
+     * IF EXISTS are required because a plain DROP TABLE does not touch
+     * views: a view created by a since-failed, since-rolled-back migration
+     * would otherwise survive a "successful" rollback and then collide with
+     * — and block — a later, corrected patch trying to recreate it.
      */
     private function dropAllTables(array $connection): void
     {
         $listCommand = [
             ...$this->mysqlCommand($connection),
             '--batch', '--skip-column-names',
-            '--execute', 'SHOW TABLES',
+            '--execute', 'SHOW FULL TABLES',
             $connection['database'],
         ];
 
         $listResult = $this->runner->run($listCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
 
         if (! $listResult->successful()) {
-            throw new RuntimeException('could not enumerate existing tables before restore');
+            throw new RuntimeException('could not enumerate existing tables before restore ('.$this->describeProcessFailure($listResult).')');
         }
 
-        $tables = array_values(array_filter(array_map('trim', explode("\n", $listResult->output))));
+        $tables = [];
+        $views = [];
 
-        if ($tables === []) {
+        foreach (explode("\n", $listResult->output) as $line) {
+            $line = trim($line);
+
+            if ($line === '') {
+                continue;
+            }
+
+            // SHOW FULL TABLES yields "<name>\t<type>" with --batch
+            // --skip-column-names; a plain SHOW TABLES-shaped fake result
+            // (no tab, used by existing tests) simply has no second column
+            // and defaults safely to a base table.
+            $columns = explode("\t", $line);
+            $type = $columns[1] ?? 'BASE TABLE';
+
+            if (strtoupper($type) === 'VIEW') {
+                $views[] = $columns[0];
+            } else {
+                $tables[] = $columns[0];
+            }
+        }
+
+        if ($tables === [] && $views === []) {
             return;
         }
 
-        $quoted = array_map(fn (string $table) => '`'.str_replace('`', '``', $table).'`', $tables);
-        $dropStatement = 'SET FOREIGN_KEY_CHECKS=0; DROP TABLE IF EXISTS '.implode(', ', $quoted).'; SET FOREIGN_KEY_CHECKS=1;';
+        $statements = ['SET FOREIGN_KEY_CHECKS=0;'];
+
+        if ($views !== []) {
+            $statements[] = 'DROP VIEW IF EXISTS '.implode(', ', $this->quoteIdentifiers($views)).';';
+        }
+
+        if ($tables !== []) {
+            $statements[] = 'DROP TABLE IF EXISTS '.implode(', ', $this->quoteIdentifiers($tables)).';';
+        }
+
+        $statements[] = 'SET FOREIGN_KEY_CHECKS=1;';
 
         $dropCommand = [
             ...$this->mysqlCommand($connection),
-            '--execute', $dropStatement,
+            '--execute', implode(' ', $statements),
             $connection['database'],
         ];
 
         $dropResult = $this->runner->run($dropCommand, ['MYSQL_PWD' => $connection['password'] ?? '']);
 
         if (! $dropResult->successful()) {
-            throw new RuntimeException('could not drop existing tables before restore');
+            throw new RuntimeException('could not drop existing tables/views before restore ('.$this->describeProcessFailure($dropResult).')');
         }
+    }
+
+    private function quoteIdentifiers(array $names): array
+    {
+        return array_map(fn (string $name) => '`'.str_replace('`', '``', $name).'`', $names);
+    }
+
+    /**
+     * N4: preserve the failing process's exit code and stderr/stdout through
+     * to the exception message — the operator debugging a failed/incomplete
+     * rollback otherwise has nothing to diagnose the actual root cause from.
+     */
+    private function describeProcessFailure(ProcessRunResult $result): string
+    {
+        $detail = trim($result->errorOutput) !== '' ? trim($result->errorOutput) : trim($result->output);
+
+        return 'exit code '.$result->exitCode.($detail !== '' ? ": {$detail}" : '');
     }
 
     /**

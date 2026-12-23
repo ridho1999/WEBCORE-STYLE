@@ -57,10 +57,18 @@ class PatchApply extends Command
             $this->warn($warning);
         }
 
+        $installPath = rtrim(config('master.patch.install_path'), DIRECTORY_SEPARATOR);
+        $backupPath = rtrim(config('master.backup.path'), DIRECTORY_SEPARATOR);
+
         // I3(a): reject path traversal / escape from install_path, for both
         // files/ and migrations/ entries, before anything else is touched.
+        // Also refuses to treat a symlinked target (or a target reached
+        // through a symlinked ancestor directory) as a safe write/restore
+        // target: a patch could otherwise write outside install_path through
+        // an existing symlinked directory, and a later rollback would
+        // restore the link itself, not whatever it used to point to.
         try {
-            $this->validatePayloadPaths($manifest);
+            $this->validatePayloadPaths($manifest, $installPath);
         } catch (Throwable $e) {
             $this->error('Patch rejected: '.$e->getMessage());
 
@@ -79,9 +87,6 @@ class PatchApply extends Command
             return self::FAILURE;
         }
 
-        $installPath = rtrim(config('master.patch.install_path'), DIRECTORY_SEPARATOR);
-        $backupPath = rtrim(config('master.backup.path'), DIRECTORY_SEPARATOR);
-
         // Same self-healing directory creation as BackupDatabase: on a fresh
         // install the backup directory may not exist yet, and fopen('c') below
         // does not create missing parent directories.
@@ -99,7 +104,7 @@ class PatchApply extends Command
         $lock = @fopen($lockPath, 'c');
 
         if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
-            Log::error('Patch apply skipped: another backup, restore, or patch operation is already in progress.');
+            $this->safeLog('error', 'Patch apply skipped: another backup, restore, or patch operation is already in progress.');
             $this->error('Another backup, restore, or patch is already running.');
 
             return self::FAILURE;
@@ -116,7 +121,7 @@ class PatchApply extends Command
             try {
                 $backupFullPath = $backupService->backup();
             } catch (Throwable $e) {
-                Log::error('Patch apply aborted: database backup failed; no files were touched.', ['error' => $e->getMessage()]);
+                $this->safeLog('error', 'Patch apply aborted: database backup failed; no files were touched.', ['error' => $e->getMessage()]);
                 $this->error('Patch apply aborted: database backup failed: '.$e->getMessage());
 
                 return self::FAILURE;
@@ -131,7 +136,7 @@ class PatchApply extends Command
             } catch (Throwable $e) {
                 // Nothing has been written yet at this point — the database
                 // backup above is simply an unused, harmless extra file.
-                Log::error('Patch apply aborted: could not snapshot installed files; no files were touched.', ['error' => $e->getMessage()]);
+                $this->safeLog('error', 'Patch apply aborted: could not snapshot installed files; no files were touched.', ['error' => $e->getMessage()]);
                 $this->error('Patch apply aborted: '.$e->getMessage());
 
                 return self::FAILURE;
@@ -167,13 +172,30 @@ class PatchApply extends Command
                         throw new RuntimeException('migrate exited with a non-zero status');
                     }
                 } catch (Throwable $e) {
-                    throw new RuntimeException($this->describeMigrationFailure($manifest, $migrateDatabaseOption, $e));
+                    // N4: chain the ORIGINAL exception as $previous — the
+                    // description below is a best-effort, friendlier summary,
+                    // not a replacement for the real root cause an operator
+                    // needs to diagnose what actually went wrong.
+                    throw new RuntimeException($this->describeMigrationFailure($manifest, $migrateDatabaseOption, $e), 0, $e);
                 }
 
+                // N1/I1: recordInstalledVersion() is the LAST statement that
+                // is allowed to throw and still trigger a rollback — the
+                // patch genuinely has not finished succeeding until the new
+                // version is durably recorded. Everything after it is
+                // best-effort reporting only: a broken log sink or output
+                // stream must never retroactively turn an already-complete,
+                // already-recorded success into a rollback (which would undo
+                // real work while the version file still claims the new
+                // version, leaving the two permanently out of sync).
                 $this->recordInstalledVersion($manifest->toVersion);
 
-                Log::info('Patch applied successfully.', ['to_version' => $manifest->toVersion]);
-                $this->info("Patch applied successfully. New version: {$manifest->toVersion}");
+                try {
+                    $this->safeLog('info', 'Patch applied successfully.', ['to_version' => $manifest->toVersion]);
+                    $this->info("Patch applied successfully. New version: {$manifest->toVersion}");
+                } catch (Throwable) {
+                    // Best-effort only — see the comment above.
+                }
 
                 return self::SUCCESS;
             } catch (Throwable $e) {
@@ -187,6 +209,7 @@ class PatchApply extends Command
                     $snapshotted,
                     $toDeleteOnRollback,
                     $installPath,
+                    $migrateDatabaseOption,
                 );
             }
         } finally {
@@ -213,10 +236,34 @@ class PatchApply extends Command
         string $snapshotPath,
         bool $snapshotted,
         array $toDeleteOnRollback,
-        string $installPath
+        string $installPath,
+        ?string $migrateDatabaseOption
     ): int {
         $this->error('Patch apply failed: '.$cause->getMessage().'. Rolling back.');
-        Log::error('Patch apply failed; rolling back.', ['error' => $cause->getMessage()]);
+
+        // N1: this Log::error() call used to be unguarded, before anything
+        // was actually restored — a broken log sink (full disk, unwritable
+        // laravel.log) would throw straight out of rollback() uncaught,
+        // skipping the entire rollback and leaving the DB/files/migrations
+        // broken with no "ROLLBACK INCOMPLETE" message at all. Logging must
+        // never gate recovery, so every Log call on this path goes through
+        // safeLog() instead.
+        $this->safeLog('error', 'Patch apply failed; rolling back.', ['error' => $cause->getMessage()]);
+
+        // N6 (partial fix): release OUR OWN process's connection to whatever
+        // database migrate just used before asking the separate `mysql` CLI
+        // to DROP TABLE during restore — a migration failure can leave an
+        // open transaction/connection on this same connection holding locks
+        // that would otherwise block the external restore process
+        // indefinitely. This does not add a bounded timeout to the process
+        // runner itself (a larger change affecting the shared
+        // ProcessRunnerContract abstraction and every caller) — see the task
+        // report for that known limitation.
+        try {
+            DB::purge($migrateDatabaseOption ?? config('database.default'));
+        } catch (Throwable) {
+            // Best-effort — must never block the restore attempt itself.
+        }
 
         $dbRestoreError = null;
 
@@ -250,7 +297,7 @@ class PatchApply extends Command
             return self::FAILURE;
         }
 
-        Log::error('Patch apply rollback incomplete; manual recovery needed.', [
+        $this->safeLog('error', 'Patch apply rollback incomplete; manual recovery needed.', [
             'db_restore_error' => $dbRestoreError,
             'file_restore_error' => $fileRestoreError,
             'cleanup_error' => $cleanupError,
@@ -278,20 +325,44 @@ class PatchApply extends Command
     }
 
     /**
-     * I2: decide which connection `migrate` should be told to use (via
+     * N1: logging must never gate recovery or success reporting. A broken
+     * log sink (full disk, unwritable laravel.log, a misconfigured log
+     * channel) must never be allowed to throw past a Log:: call and either
+     * abort the rollback outright or turn an already-genuinely-successful
+     * apply into a spuriously "failed" one.
+     */
+    private function safeLog(string $level, string $message, array $context = []): void
+    {
+        try {
+            Log::{$level}($message, $context);
+        } catch (Throwable) {
+            // Intentionally swallowed — see method docblock.
+        }
+    }
+
+    /**
+     * I2/N5: decide which connection `migrate` should be told to use (via
      * `--database`), so it never silently operates on a different database
      * than the one backup/restore just acted on.
      *
-     * - If the default connection and the tenant connection both specify a
-     *   host+database and those AGREE, there's nothing to redirect — `null`
-     *   (migrate keeps using the default connection, as it always has).
-     * - If both specify a host+database and they DISAGREE, that is exactly
-     *   the silent-two-databases risk this check exists for: fail loudly.
-     * - If they aren't comparable this way (e.g. a non-networked default
-     *   driver), explicitly target the tenant connection — but only when the
-     *   tenant connection is itself a usable Artisan/Laravel connection (has
-     *   a `driver` configured); otherwise there is nothing else to target,
-     *   so fall back to the default connection.
+     * - If the default connection and the tenant connection are BOTH fully
+     *   resolvable (host-or-socket + database, port included) and they
+     *   AGREE, there's nothing to redirect — `null` (migrate keeps using the
+     *   default connection, as it always has).
+     * - If both are fully resolvable and they DISAGREE (including a port or
+     *   unix_socket-only difference — N5), that is exactly the
+     *   silent-two-databases risk this check exists for: fail loudly.
+     * - If the default connection IS fully resolvable but the tenant
+     *   connection is NOT, there is no way to verify they match at all —
+     *   N5: fail CLOSED (reject) rather than silently letting migrate run
+     *   against a connection we can't compare against the one backup/restore
+     *   always act on.
+     * - Otherwise (the default connection isn't a comparable, networked
+     *   connection at all — e.g. sqlite), explicitly target the tenant
+     *   connection — but only when it is itself a usable Artisan/Laravel
+     *   connection (has a `driver` configured); otherwise there is nothing
+     *   else to meaningfully redirect to, so fall back to the default
+     *   connection.
      */
     private function resolveMigrateDatabaseOption(): ?string
     {
@@ -299,16 +370,24 @@ class PatchApply extends Command
         $defaultName = config('database.default');
         $default = config("database.connections.{$defaultName}") ?? [];
 
-        $bothNetworked = isset($default['host'], $tenant['host'], $default['database'], $tenant['database']);
+        $tenantIdentity = $this->connectionIdentity($tenant);
+        $defaultIdentity = $this->connectionIdentity($default);
 
-        if ($bothNetworked && $default['host'] === $tenant['host'] && $default['database'] === $tenant['database']) {
-            return null;
-        }
+        if ($tenantIdentity !== null && $defaultIdentity !== null) {
+            if ($tenantIdentity === $defaultIdentity) {
+                return null;
+            }
 
-        if ($bothNetworked) {
             throw new RuntimeException(
                 "the default database connection ('{$defaultName}') and the tenant connection point at different databases"
                 .' — migrations must run against the same database backup/restore act on'
+            );
+        }
+
+        if ($defaultIdentity !== null && $tenantIdentity === null) {
+            throw new RuntimeException(
+                'cannot verify that migrate would run against the same database as backup/restore: the tenant connection'
+                .' is not configured with enough information (host/socket + database) to compare'
             );
         }
 
@@ -316,19 +395,62 @@ class PatchApply extends Command
     }
 
     /**
+     * A connection "identity" combining every field that actually determines
+     * which physical database a client connects to: host-or-unix_socket
+     * (mutually exclusive, so treated as two distinct kinds of identity —
+     * N5: a host-based and a socket-based connection are never silently
+     * assumed to be "the same machine"), port (normalized to MySQL's default
+     * 3306 when unset, so an implicit vs explicit default port is never
+     * mistaken for a mismatch — N5), and the database name. `driver` is
+     * deliberately NOT part of the comparison: mysqldump/mysql (what
+     * backup/restore actually use) don't care about it either, and this
+     * class's own resolvability check elsewhere already treats its absence
+     * as "not a real connection to redirect migrate to", independent of this
+     * identity comparison. Returns null when there isn't enough information
+     * (no database, or neither a host nor a unix_socket) to identify a
+     * target at all.
+     */
+    private function connectionIdentity(array $connection): ?string
+    {
+        if (empty($connection['database'])) {
+            return null;
+        }
+
+        if (! empty($connection['unix_socket'])) {
+            return implode('|', ['socket:'.$connection['unix_socket'], $connection['database']]);
+        }
+
+        if (empty($connection['host'])) {
+            return null;
+        }
+
+        $port = $connection['port'] ?? 3306;
+
+        return implode('|', [$connection['host'], (string) $port, $connection['database']]);
+    }
+
+    /**
      * I3(a): reject any payload path (files/ or migrations/) containing a
      * `.`/`..` segment, an absolute path, or a null byte — independent of
      * whatever PatchInspector/PatchBuildService may already filter, since
      * this is the one piece of code that actually writes outside the zip.
+     *
+     * Also (Minor finding): refuses to treat a symlink — or a target reached
+     * through a symlinked ancestor directory — as a safe write/restore
+     * target. Writing through an existing symlinked directory could land a
+     * file outside install_path entirely, and a later rollback would only
+     * restore the link itself, never whatever it used to point to.
      */
-    private function validatePayloadPaths(PatchManifest $manifest): void
+    private function validatePayloadPaths(PatchManifest $manifest, string $installPath): void
     {
         foreach ([...$manifest->changedFiles, ...$manifest->addedFiles, ...$manifest->removedFiles] as $entry) {
             $this->assertPathSafe($entry['path']);
+            $this->assertNoSymlinkInPath($installPath, $entry['path']);
         }
 
         foreach ($manifest->newMigrations as $filename) {
             $this->assertPathSafe($filename);
+            $this->assertNoSymlinkInPath($installPath, 'database/migrations/'.$filename);
         }
     }
 
@@ -341,6 +463,29 @@ class PatchApply extends Command
         foreach (explode('/', $relative) as $segment) {
             if ($segment === '' || $segment === '.' || $segment === '..') {
                 throw new RuntimeException("unsafe path in patch manifest: {$relative}");
+            }
+        }
+    }
+
+    private function assertNoSymlinkInPath(string $installPath, string $relative): void
+    {
+        $full = $installPath.'/'.$relative;
+
+        if (is_link($full)) {
+            throw new RuntimeException("refusing to treat a symlink as a write/restore target: {$relative}");
+        }
+
+        $walked = rtrim($installPath, '/');
+
+        foreach (explode('/', dirname($relative)) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+
+            $walked .= '/'.$segment;
+
+            if (is_link($walked)) {
+                throw new RuntimeException("refusing to write through a symlinked directory: {$relative}");
             }
         }
     }
@@ -420,15 +565,41 @@ class PatchApply extends Command
      * rollback leaves nothing behind that wasn't there before. A path that
      * was never actually written (the failure happened before reaching it)
      * is simply not present, and is silently skipped.
+     *
+     * Minor finding: also removes any directory left EMPTY as a direct
+     * result of that deletion (walking upward, stopping at install_path or
+     * the first non-empty directory) — a patch that created
+     * `src/NewModule/` only to have it rolled back shouldn't leave a bare,
+     * empty `src/NewModule/` behind.
      */
     private function deleteNewlyCreatedPaths(array $relativePaths, string $installPath): void
     {
         foreach ($relativePaths as $relative) {
             $full = $installPath.'/'.$relative;
 
-            if (is_file($full)) {
+            if (is_file($full) || is_link($full)) {
                 unlink($full);
+                $this->removeEmptyAncestorDirectories(dirname($full), $installPath);
             }
+        }
+    }
+
+    private function removeEmptyAncestorDirectories(string $directory, string $installPath): void
+    {
+        $installPath = rtrim($installPath, '/');
+
+        while ($directory !== $installPath && str_starts_with($directory.'/', $installPath.'/')) {
+            $entries = @scandir($directory);
+
+            if ($entries === false || array_diff($entries, ['.', '..']) !== []) {
+                return;
+            }
+
+            if (! @rmdir($directory)) {
+                return;
+            }
+
+            $directory = dirname($directory);
         }
     }
 

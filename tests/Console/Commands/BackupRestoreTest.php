@@ -153,7 +153,7 @@ class BackupRestoreTest extends TestCase
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
 
         $this->assertCount(4, $runner->calls);
-        $this->assertContains('SHOW TABLES', $runner->calls[1]['command']);
+        $this->assertContains('SHOW FULL TABLES', $runner->calls[1]['command']);
         $dropCommand = $runner->calls[2]['command'];
         // Command shape is [...mysqlCommand, '--execute', $dropStatement, $database]
         // — the drop statement is the second-to-last element, not the last
@@ -163,6 +163,77 @@ class BackupRestoreTest extends TestCase
         $this->assertStringContainsString('`widgets`', $dropStatement);
         $this->assertStringContainsString('`merchants`', $dropStatement);
         $this->assertStringContainsString('FOREIGN_KEY_CHECKS=0', $dropStatement);
+    }
+
+    public function test_drops_views_as_well_as_tables_before_restoring(): void
+    {
+        // N2: SHOW FULL TABLES distinguishes base tables from views via a
+        // second, tab-separated column — a view left behind by a
+        // since-rolled-back migration would otherwise survive restore and
+        // block a later, corrected patch from recreating it.
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+
+        $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''), // gunzip -t
+            new ProcessRunResult(0, "widgets\tBASE TABLE\nactive_widgets\tVIEW\n"), // SHOW FULL TABLES
+            new ProcessRunResult(0, ''), // DROP
+            new ProcessRunResult(0, ''), // restore pipe
+        ]);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
+
+        $this->assertCount(4, $runner->calls);
+        $dropCommand = $runner->calls[2]['command'];
+        $dropStatement = $dropCommand[count($dropCommand) - 2];
+        $this->assertStringContainsString('DROP VIEW IF EXISTS', $dropStatement);
+        $this->assertStringContainsString('`active_widgets`', $dropStatement);
+        $this->assertStringContainsString('DROP TABLE IF EXISTS', $dropStatement);
+        $this->assertStringContainsString('`widgets`', $dropStatement);
+        // The view must not be dropped via DROP TABLE, nor the table via DROP VIEW.
+        $this->assertStringNotContainsString('DROP TABLE IF EXISTS `active_widgets`', $dropStatement);
+        $this->assertStringNotContainsString('DROP VIEW IF EXISTS `widgets`', $dropStatement);
+    }
+
+    public function test_refuses_to_restore_a_file_snapshot_tar_gz_instead_of_a_database_dump(): void
+    {
+        // N3 (regression): master:backup-restore must not drop every table
+        // and then fail importing a PatchApply file-snapshot tar.gz (or any
+        // other non-dump archive) that happens to live in the same backup
+        // directory and also happens to pass `gunzip -t`.
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/patch-file-snapshot-2026_12_23_000000.tar.gz', gzencode('not actually a sql dump'));
+
+        $runner = $this->fakeRunner(0, '');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'patch-file-snapshot-2026_12_23_000000.tar.gz'])
+            ->assertExitCode(1)
+            ->expectsOutputToContain('expected a database dump');
+
+        // Rejected before touching the database at all — not even the
+        // integrity check (which a gzip stream would pass) ran.
+        $this->assertSame([], $runner->calls);
+    }
+
+    public function test_refuses_to_restore_a_file_that_does_not_end_in_sql_gz(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/something.tar.gz', gzencode('SELECT 1;'));
+
+        $runner = $this->fakeRunner(0, '');
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'something.tar.gz'])->assertExitCode(1);
+
+        $this->assertSame([], $runner->calls);
     }
 
     public function test_skips_the_drop_step_when_no_tables_currently_exist(): void

@@ -4,6 +4,7 @@ namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Console\Commands\BackupDatabase;
 use CoreBank\Master\Console\Commands\BackupRestore;
+use CoreBank\Master\Console\Commands\PatchApply;
 use CoreBank\Master\Console\Commands\PatchCheck;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Console\Commands\SetFeatureFlag;
@@ -48,7 +49,7 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class, PatchApply::class]);
 
         $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
 
@@ -90,6 +91,14 @@ class MasterServiceProvider extends ServiceProvider
 
         if (config('master.backup.retention_days') === null) {
             config(['master.backup.retention_days' => 30]);
+        }
+
+        // Same fill-in-if-unset style as the 'master.backup.*' keys above —
+        // production behavior is unchanged (the default IS the design doc's
+        // literal installed-package path); tests override it to a temp
+        // directory the same way they already override master.backup.path.
+        if (config('master.patch.install_path') === null) {
+            config(['master.patch.install_path' => base_path('vendor/core-bank/master')]);
         }
 
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu

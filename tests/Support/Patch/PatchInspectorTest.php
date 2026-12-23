@@ -13,6 +13,7 @@ class PatchInspectorTest extends TestCase
         string $toVersion,
         array $changedFiles = [],
         array $extraPayloadFiles = [],
+        array $migrationPayloadFiles = [],
     ): string {
         $path = sys_get_temp_dir().'/patch-test-'.uniqid().'.zip';
 
@@ -28,13 +29,17 @@ class PatchInspectorTest extends TestCase
             'changed_files' => $changedFiles,
             'added_files' => [],
             'removed_files' => [],
-            'new_migrations' => [],
+            'new_migrations' => array_keys($migrationPayloadFiles),
         ];
 
         $zip->addFromString('manifest.json', json_encode($manifest));
 
         foreach ($extraPayloadFiles as $filePath => $contents) {
             $zip->addFromString('files/'.$filePath, $contents);
+        }
+
+        foreach ($migrationPayloadFiles as $filePath => $contents) {
+            $zip->addFromString('migrations/'.$filePath, $contents);
         }
 
         $zip->close();
@@ -152,6 +157,26 @@ class PatchInspectorTest extends TestCase
         $this->assertContains('config/app.key', $report->forbiddenFiles);
         $this->assertContains('certs/server.pem', $report->forbiddenFiles);
         $this->assertNotContains('src/Services/Foo.php', $report->forbiddenFiles);
+        $this->assertFalse($report->safeToApply);
+    }
+
+    /**
+     * I3(b): a forbidden filename smuggled in via migrations/ (not just
+     * files/) must be caught too — a `.pem` dropped alongside a migration's
+     * filename is just as much a secret leak as one under files/.
+     */
+    public function test_inspect_flags_forbidden_files_smuggled_in_via_migrations_payload(): void
+    {
+        $installed = ltrim(\Composer\InstalledVersions::getPrettyVersion('core-bank/master') ?? '', 'vV');
+        $zip = $this->makePatchZip(fromVersion: $installed, toVersion: '99.0.0', migrationPayloadFiles: [
+            'server.pem' => 'secret-key-material',
+            '2026_12_23_000000_add_widgets_table.php' => '<?php // fine',
+        ]);
+
+        $report = (new PatchInspector())->inspect($zip);
+
+        $this->assertContains('server.pem', $report->forbiddenFiles);
+        $this->assertNotContains('2026_12_23_000000_add_widgets_table.php', $report->forbiddenFiles);
         $this->assertFalse($report->safeToApply);
     }
 

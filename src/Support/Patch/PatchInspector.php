@@ -78,21 +78,26 @@ final class PatchInspector
     {
         $forbidden = [];
 
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            $name = $zip->getNameIndex($i);
+        // Both payload prefixes are scanned — a forbidden filename smuggled in
+        // via migrations/ (e.g. a `.pem` dropped alongside a migration's
+        // filename) is just as much a leak as one under files/.
+        foreach (['files/', 'migrations/'] as $prefix) {
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $name = $zip->getNameIndex($i);
 
-            if (! str_starts_with($name, 'files/')) {
-                continue;
-            }
+                if (! str_starts_with($name, $prefix)) {
+                    continue;
+                }
 
-            $relative = substr($name, strlen('files/'));
+                $relative = substr($name, strlen($prefix));
 
-            if ($relative === '' || str_ends_with($relative, '/')) {
-                continue;
-            }
+                if ($relative === '' || str_ends_with($relative, '/')) {
+                    continue;
+                }
 
-            if (basename($relative) === '.env' || preg_match('/\.(key|pem)$/i', $relative) === 1) {
-                $forbidden[] = $relative;
+                if (basename($relative) === '.env' || preg_match('/\.(key|pem)$/i', $relative) === 1) {
+                    $forbidden[] = $relative;
+                }
             }
         }
 

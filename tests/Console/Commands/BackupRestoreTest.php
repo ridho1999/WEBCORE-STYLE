@@ -118,10 +118,13 @@ class BackupRestoreTest extends TestCase
         mkdir($dir, 0755, true);
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
-        // Integrity check (1st call) succeeds, restore pipe (2nd call) fails —
-        // a constant-result fake can't distinguish the two calls, so this uses
-        // the queue variant to exercise the restore-pipe-failure path specifically.
+        // Integrity check (1st call), SHOW TABLES (2nd), DROP TABLE (3rd) all
+        // succeed; the restore pipe (4th call) fails — a constant-result fake
+        // can't distinguish the calls, so this uses the queue variant to
+        // exercise the restore-pipe-failure path specifically.
         $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''),
+            new ProcessRunResult(0, "widgets\n"),
             new ProcessRunResult(0, ''),
             new ProcessRunResult(1, ''),
         ]);
@@ -129,6 +132,75 @@ class BackupRestoreTest extends TestCase
 
         $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
 
+        $this->assertCount(4, $runner->calls);
+    }
+
+    public function test_drops_every_existing_table_before_importing_the_dump(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+
+        $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''), // gunzip -t
+            new ProcessRunResult(0, "widgets\nmerchants\n"), // SHOW TABLES
+            new ProcessRunResult(0, ''), // DROP TABLE
+            new ProcessRunResult(0, ''), // restore pipe
+        ]);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
+
+        $this->assertCount(4, $runner->calls);
+        $this->assertContains('SHOW TABLES', $runner->calls[1]['command']);
+        $dropCommand = $runner->calls[2]['command'];
+        // Command shape is [...mysqlCommand, '--execute', $dropStatement, $database]
+        // — the drop statement is the second-to-last element, not the last
+        // (which is the trailing database name).
+        $dropStatement = $dropCommand[count($dropCommand) - 2];
+        $this->assertStringContainsString('DROP TABLE', $dropStatement);
+        $this->assertStringContainsString('`widgets`', $dropStatement);
+        $this->assertStringContainsString('`merchants`', $dropStatement);
+        $this->assertStringContainsString('FOREIGN_KEY_CHECKS=0', $dropStatement);
+    }
+
+    public function test_skips_the_drop_step_when_no_tables_currently_exist(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+
+        $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''), // gunzip -t
+            new ProcessRunResult(0, ''), // SHOW TABLES: empty output
+            new ProcessRunResult(0, ''), // restore pipe
+        ]);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(0);
+
+        // No DROP TABLE call was made at all — only integrity, SHOW TABLES, and the restore pipe.
+        $this->assertCount(3, $runner->calls);
+    }
+
+    public function test_fails_when_enumerating_existing_tables_fails(): void
+    {
+        $dir = sys_get_temp_dir().'/backup-restore-test-'.uniqid();
+        config(['master.backup.path' => $dir]);
+        mkdir($dir, 0755, true);
+        file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
+
+        $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''), // gunzip -t
+            new ProcessRunResult(1, '', 'ERROR 2002'), // SHOW TABLES fails
+        ]);
+        $this->app->instance(ProcessRunnerContract::class, $runner);
+
+        $this->artisan('master:backup-restore', ['file' => 'demo-20261223.sql.gz'])->assertExitCode(1);
+
+        // The restore pipe must never run once table enumeration has failed.
         $this->assertCount(2, $runner->calls);
     }
 
@@ -288,6 +360,8 @@ class BackupRestoreTest extends TestCase
         file_put_contents($dir.'/demo-20261223.sql.gz', gzencode('SELECT 1;'));
 
         $runner = $this->fakeRunnerQueue([
+            new ProcessRunResult(0, ''),
+            new ProcessRunResult(0, "widgets\n"),
             new ProcessRunResult(0, ''),
             new ProcessRunResult(1, '', 'ERROR 1045 (28000): Access denied'),
         ]);

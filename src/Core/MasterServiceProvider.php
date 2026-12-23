@@ -101,6 +101,12 @@ class MasterServiceProvider extends ServiceProvider
             config(['master.patch.install_path' => base_path('vendor/core-bank/master')]);
         }
 
+        // Same fill-in-if-unset style — where InstalledMasterVersion::current()
+        // looks for the version a successful master:patch-apply last recorded.
+        if (config('master.patch.version_file') === null) {
+            config(['master.patch.version_file' => storage_path('app/master-installed-version.json')]);
+        }
+
         // Self-registered on the host app's Scheduler: aplikasi bank tidak perlu
         // mengedit routes/console.php atau mendaftarkan scheduled task-nya
         // sendiri, cukup install package (Laravel 11+ tidak lagi punya console

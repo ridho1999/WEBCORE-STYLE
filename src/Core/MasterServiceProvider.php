@@ -30,6 +30,11 @@ use CoreBank\Master\Modules\Base\VehicleTypeModule;
 use CoreBank\Master\Modules\Base\WasteTypeModule;
 use CoreBank\Master\Modules\Base\ReasonMerchantModule;
 use CoreBank\Master\Modules\Base\ReasonUnlinkDeviceModule;
+use CoreBank\Master\Modules\Base\MembershipPeriodModule;
+use CoreBank\Master\Modules\Base\MerchantCategoryModule;
+use CoreBank\Master\Modules\Base\ProductModule;
+use CoreBank\Master\Modules\Base\InstansiReceiverModule;
+use CoreBank\Master\Modules\Base\ReasonBillingWaiverModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -84,6 +89,11 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('waste_type', WasteTypeModule::class);
             $registry->register('reason_merchant', ReasonMerchantModule::class);
             $registry->register('reason_unlink_device', ReasonUnlinkDeviceModule::class);
+            $registry->register('membership_period', MembershipPeriodModule::class);
+            $registry->register('merchant_category', MerchantCategoryModule::class);
+            $registry->register('product', ProductModule::class);
+            $registry->register('instansi_receiver', InstansiReceiverModule::class);
+            $registry->register('reason_billing_waiver', ReasonBillingWaiverModule::class);
 
             return $registry;
         });

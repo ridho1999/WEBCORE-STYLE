@@ -83,6 +83,17 @@ abstract class TestCase extends Orchestra
             $table->string('merchant_mid')->nullable();
             $table->timestamps();
         });
+
+        // Fixture untuk RoleModule (modul bisnis keempat) — padanan bersih dari
+        // groups_admin di project lama (id, description, is_active); sama seperti
+        // device_brands di atas, tabel milik skema bank yang sudah ADA, bukan
+        // dibuat dari nol oleh package ini.
+        Schema::create('roles', function (Blueprint $table) {
+            $table->id();
+            $table->string('description');
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

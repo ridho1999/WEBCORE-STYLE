@@ -646,6 +646,36 @@ abstract class TestCase extends Orchestra
             $table->unsignedBigInteger('member_id')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "epajak_transaction" (2026-12-24) ===
+        // Padanan dari epajak_transaction di project lama -- transaksi e-pajak
+        // daerah (SPTPD). kalteng_sync_status adalah flag sinkronisasi khusus
+        // tenant KALTENG yang ternyata juga dipakai langsung di logic MASTER
+        // (status "BERHASIL"/"TERTUNDA" dan filter SummaryEpajakSummary),
+        // jadi kolomnya tetap dibawa di tabel generik ini.
+        Schema::create('epajak_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->dateTime('transaction_time');
+            $table->string('user_uid')->nullable();
+            $table->string('resp_kode_pajak')->nullable();
+            $table->string('tax_type_name')->nullable();
+            $table->decimal('resp_pokok_pajak', 15, 2)->default(0);
+            $table->decimal('resp_pokok_opsen', 15, 2)->default(0);
+            $table->decimal('resp_jumlah_bayar', 15, 2)->default(0);
+            $table->text('resp_inquiry_json')->nullable();
+            $table->string('req_kode_daerah')->nullable();
+            $table->string('req_kode_daerah_nm')->nullable();
+            $table->string('bill_number')->nullable();
+            $table->string('no_resi')->nullable();
+            $table->unsignedInteger('kalteng_sync_status')->default(0);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

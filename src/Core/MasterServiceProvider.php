@@ -62,6 +62,8 @@ use CoreBank\Master\Modules\Base\PasarSummaryModule;
 use CoreBank\Master\Modules\Base\ParkirReportModule;
 use CoreBank\Master\Modules\Base\ParkMembershipReportModule;
 use CoreBank\Master\Modules\Base\ParkirSummaryModule;
+use CoreBank\Master\Modules\Base\EpajakReportModule;
+use CoreBank\Master\Modules\Base\EpajakSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -148,6 +150,8 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_parkir', ParkirReportModule::class);
             $registry->register('laporan_park_membership', ParkMembershipReportModule::class);
             $registry->register('summary_parkir', ParkirSummaryModule::class);
+            $registry->register('laporan_epajak', EpajakReportModule::class);
+            $registry->register('summary_epajak', EpajakSummaryModule::class);
 
             return $registry;
         });

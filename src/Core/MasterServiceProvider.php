@@ -78,6 +78,8 @@ use CoreBank\Master\Modules\Base\TiketSummaryModule;
 use CoreBank\Master\Modules\Base\PumReportModule;
 use CoreBank\Master\Modules\Base\PumPosCaReportModule;
 use CoreBank\Master\Modules\Base\PumPoscaSummaryModule;
+use CoreBank\Master\Modules\Base\SamsatReportModule;
+use CoreBank\Master\Modules\Base\SamsatSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -180,6 +182,8 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_pum', PumReportModule::class);
             $registry->register('laporan_pum_posca', PumPosCaReportModule::class);
             $registry->register('summary_pum_posca', PumPoscaSummaryModule::class);
+            $registry->register('laporan_samsat', SamsatReportModule::class);
+            $registry->register('summary_samsat', SamsatSummaryModule::class);
 
             return $registry;
         });

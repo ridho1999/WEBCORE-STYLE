@@ -425,6 +425,38 @@ abstract class TestCase extends Orchestra
             });
         }
 
+        // Retrofit (grup "laporan_samsat"/tax_transaction, 2026-12-24): kolom
+        // tambahan khusus SAMSAT di atas bentuk biller generik di atas --
+        // mengikuti riwayat ALTER TABLE yang sudah diantisipasi di komentar
+        // sebelumnya. Nullable/default 0, aditif, tidak mengubah payment_pln_
+        // transaction/payment_univ_transaction atau modul lain yang sudah
+        // memakai bentuk biller generik tax_transaction (PaymentReportModule).
+        Schema::table('tax_transaction', function (Blueprint $table) {
+            $table->string('bill_number')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->string('subdistrict_id')->nullable();
+            $table->unsignedInteger('kalteng_sync_status')->default(0);
+            $table->string('samsat_no_bpkb')->nullable();
+            $table->string('samsat_nama_wp')->nullable();
+            $table->string('samsat_milik_ke')->nullable();
+            $table->decimal('samsat_pokok_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_denda_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_tunggakan_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_tunggakan_denda_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_pokok_swdkljj', 15, 2)->default(0);
+            $table->decimal('samsat_denda_swdkljj', 15, 2)->default(0);
+            $table->decimal('samsat_tunggakan_swdkljj', 15, 2)->default(0);
+            $table->decimal('samsat_tunggakan_denda_swdkljj', 15, 2)->default(0);
+            $table->decimal('samsat_opsen_pokok_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_denda_opsen_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_tunggakan_opsen_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_denda_tunggakan_opsen_pkb', 15, 2)->default(0);
+            $table->decimal('samsat_bbpnkb', 15, 2)->default(0);
+            $table->decimal('samsat_pokok_sp3', 15, 2)->default(0);
+            $table->decimal('samsat_jml_denda', 15, 2)->default(0);
+            $table->decimal('samsat_jml_bayar', 15, 2)->default(0);
+        });
+
         // === Tier Report & Summary — grup "transfer_transaction" (2026-12-24) ===
         // Katalog bank tujuan transfer.
         Schema::create('reff_bank', function (Blueprint $table) {

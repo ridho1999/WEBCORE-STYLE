@@ -58,6 +58,14 @@ abstract class TestCase extends Orchestra
             $table->string('name');
             $table->string('status')->default('active');
             $table->string('nik')->nullable();
+            // Retrofit (tier Report & Summary, 2026-12-24): dua kolom tambahan
+            // dipakai beberapa laporan transaksi lama (mis. LaporanInventoryReport,
+            // LaporanPaymentReport) — cabang_id (penunjuk logis ke reff_cabang.id,
+            // sengaja TANPA FK constraint karena reff_cabang baru didefinisikan
+            // belakangan di file ini) dan nmid (National Merchant ID QRIS).
+            // Nullable, aditif, tidak mengubah perilaku modul Merchant yang sudah ada.
+            $table->unsignedBigInteger('cabang_id')->nullable();
+            $table->string('nmid')->nullable();
             $table->timestamps();
             $table->softDeletes();
         });
@@ -81,6 +89,10 @@ abstract class TestCase extends Orchestra
             $table->string('model')->nullable();
             $table->string('terminal_id')->nullable();
             $table->string('merchant_mid')->nullable();
+            // Retrofit (tier Report & Summary, 2026-12-24): tid_qris dipakai
+            // LaporanInventoryReport/SummaryLakupandaiSummary dari project lama
+            // (device.tid_qris) — nullable, aditif.
+            $table->string('tid_qris')->nullable();
             $table->timestamps();
         });
 
@@ -280,6 +292,126 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — fondasi bersama (2026-12-24) ===
+        // Tabel-tabel lookup berikut dipakai lintas BANYAK laporan lama (bukan
+        // cuma satu) — dibangun sekali di sini, dipakai berulang oleh modul
+        // laporan baru. Lihat docs/superpowers/plans/2026-12-24-report-summary-foundation.md.
+
+        // Padanan bersih dari product_group di project lama. Catatan historis
+        // (lihat ProductModule): sempat dianggap "ambigu" karena dipakai dobel
+        // oleh FeeBasedProductRef dan ReffSekolahRef — investigasi lanjutan
+        // membuktikan ini SATU tabel katalog generik, dibedakan lewat kolom
+        // `gr` (mis. 'sekolah', 'univ', dll), bukan dua skema yang bentrok.
+        Schema::create('product_group', function (Blueprint $table) {
+            $table->string('product_group_id')->primary();
+            $table->string('product_group_name');
+            $table->string('gr')->nullable();
+            $table->decimal('fee', 15, 2)->default(0);
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        // Padanan dari reff_fee_based_product — baris per (product_group,
+        // fee_based_id) dipakai FeeBasedProductRef untuk pivot nominal/persentase.
+        Schema::create('reff_fee_based_product', function (Blueprint $table) {
+            $table->id();
+            $table->string('product_group_id');
+            $table->unsignedInteger('fee_based_id');
+            $table->boolean('is_percentage')->default(false);
+            $table->decimal('value', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        // Katalog service/produk transaksi (service_id, service_group dipakai
+        // untuk mengelompokkan jenis transaksi di LaporanRekapTrxReport dkk).
+        Schema::create('service', function (Blueprint $table) {
+            $table->string('service_id')->primary();
+            $table->string('service_name')->nullable();
+            $table->string('service_group')->nullable();
+            $table->boolean('is_transactional')->default(true);
+            $table->timestamps();
+        });
+
+        // Kamus kode response biller/switching — dipakai beberapa laporan
+        // untuk menerjemahkan rc_biller/rc_sw jadi deskripsi (join saja,
+        // belum ada laporan yang menyeleksi kolom deskripsinya).
+        Schema::create('responsecode', function (Blueprint $table) {
+            $table->id();
+            $table->string('service_id')->nullable();
+            $table->string('response_uid')->nullable();
+            $table->string('lang')->default('in');
+            $table->string('response_desc')->nullable();
+            $table->timestamps();
+        });
+
+        // Kamus status transaksi (0=berhasil, dst — makna persis kode ada di
+        // query masing-masing laporan, bukan di sini).
+        Schema::create('reff_transaction_status', function (Blueprint $table) {
+            $table->unsignedInteger('transaction_status_id')->primary();
+            $table->string('transaction_status_desc');
+            $table->timestamps();
+        });
+
+        // Key-value config generik (dipakai mis. untuk menyimpan id_brand_mobile,
+        // bin_kredit_kkpd — nilai yang di project lama di-hardcode lewat query
+        // ke config_map, bukan konstanta PHP).
+        Schema::create('config_map', function (Blueprint $table) {
+            $table->string('config_map_id')->primary();
+            $table->string('config_map_val')->nullable();
+            $table->timestamps();
+        });
+
+        // Padanan bersih dari `transaction` (ledger transaksi generik) di
+        // project lama — dipakai LaporanTransactionReport, LaporanRekapTrxReport,
+        // SummaryLakupandaiSummary. id auto-increment ditambahkan (tidak ada di
+        // project lama) supaya CursorPaginator (yang mengurutkan berdasarkan
+        // `id`) tetap bekerja; transaction_id tetap dipertahankan sebagai
+        // business key terpisah, mengikuti pola merchants.mid.
+        Schema::create('transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->dateTime('transaction_time');
+            $table->string('user_uid')->nullable();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->string('service_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('fee', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        // Tiga tabel transaksi biller yang di-UNION oleh LaporanPaymentReport
+        // (payment_pln_transaction, tax_transaction, payment_univ_transaction)
+        // — bentuknya identik di query lama, jadi fixture-nya pun identik di
+        // sini. tax_transaction akan dapat kolom tambahan khusus SAMSAT nanti
+        // saat grup Samsat dikerjakan (mengikuti riwayat ALTER TABLE yang sama
+        // di project lama).
+        foreach (['payment_pln_transaction', 'tax_transaction', 'payment_univ_transaction'] as $billerTable) {
+            Schema::create($billerTable, function (Blueprint $table) {
+                $table->id();
+                $table->string('transaction_id')->unique();
+                $table->unsignedBigInteger('device_id')->nullable();
+                $table->dateTime('transaction_time');
+                $table->string('user_uid')->nullable();
+                $table->string('rc_biller')->nullable();
+                $table->string('rc_sw')->nullable();
+                $table->unsignedInteger('transaction_status_id')->default(0);
+                $table->string('product_group_id')->nullable();
+                $table->string('service_id')->nullable();
+                $table->string('mid')->nullable();
+                $table->decimal('amount', 15, 2)->default(0);
+                $table->decimal('fee', 15, 2)->default(0);
+                $table->string('account_number')->nullable();
+                $table->string('no_resi')->nullable();
+                $table->string('tid')->nullable();
+                $table->string('berita')->nullable();
+                $table->string('card_no')->nullable();
+                $table->timestamps();
+            });
+        }
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

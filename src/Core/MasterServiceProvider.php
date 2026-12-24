@@ -41,6 +41,7 @@ use CoreBank\Master\Modules\Base\PajakModule;
 use CoreBank\Master\Modules\Base\UptSamsatModule;
 use CoreBank\Master\Modules\Base\LimitLakupandaiModule;
 use CoreBank\Master\Modules\Base\AuditTrailModule;
+use CoreBank\Master\Modules\Base\TransactionReportModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -106,6 +107,7 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('upt_samsat', UptSamsatModule::class);
             $registry->register('limit_lakupandai', LimitLakupandaiModule::class);
             $registry->register('audit_trail', AuditTrailModule::class);
+            $registry->register('laporan_transaction', TransactionReportModule::class);
 
             return $registry;
         });

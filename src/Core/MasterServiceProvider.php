@@ -68,6 +68,9 @@ use CoreBank\Master\Modules\Base\RetribusiCustomReportModule;
 use CoreBank\Master\Modules\Base\RetribusiHewanReportModule;
 use CoreBank\Master\Modules\Base\GeneralSummaryModule;
 use CoreBank\Master\Modules\Base\HewanSummaryModule;
+use CoreBank\Master\Modules\Base\SampahReportModule;
+use CoreBank\Master\Modules\Base\BillingSampahReportModule;
+use CoreBank\Master\Modules\Base\SampahSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -160,6 +163,9 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_retribusi_hewan', RetribusiHewanReportModule::class);
             $registry->register('summary_general', GeneralSummaryModule::class);
             $registry->register('summary_hewan', HewanSummaryModule::class);
+            $registry->register('laporan_sampah', SampahReportModule::class);
+            $registry->register('laporan_billing_sampah', BillingSampahReportModule::class);
+            $registry->register('summary_sampah', SampahSummaryModule::class);
 
             return $registry;
         });

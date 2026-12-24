@@ -761,6 +761,51 @@ abstract class TestCase extends Orchestra
             $table->string('no_resi_checkout')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "waste_transaction"/"waste_billing"
+        // (2026-12-24) ===
+        // billing_detail dan reff_billing_status dipakai ulang dari grup 5
+        // (pasar_transaction/pasar_billing) -- skema sudah cocok, tidak
+        // perlu kolom tambahan.
+        Schema::create('waste_member', function (Blueprint $table) {
+            $table->id();
+            $table->string('member_nm');
+            $table->string('member_kd')->nullable();
+            $table->string('mid')->nullable();
+            $table->timestamps();
+        });
+
+        // Padanan dari waste_transaction di project lama -- transaksi
+        // pembayaran retribusi sampah.
+        Schema::create('waste_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->dateTime('transaction_time');
+            $table->string('user_uid')->nullable();
+            $table->string('card_no')->nullable();
+            $table->string('no_resi')->nullable();
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->unsignedBigInteger('waste_member_id')->nullable();
+            $table->timestamps();
+        });
+
+        // Padanan dari waste_billing di project lama -- tagihan sampah
+        // bulanan per anggota (waste_member), terpisah dari transaksi
+        // pembayarannya sendiri (waste_transaction).
+        Schema::create('waste_billing', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->unsignedBigInteger('billing_detail_id')->nullable();
+            $table->unsignedBigInteger('waste_member_id')->nullable();
+            $table->dateTime('create_billing_date');
+            $table->unsignedInteger('billing_status_id')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

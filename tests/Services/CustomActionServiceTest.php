@@ -71,6 +71,85 @@ class CustomActionServiceTest extends TestCase
     }
 
     /**
+     * Modul bisnis kelima (user) butuh aksi 'reset_password' yang menerima
+     * nilai baru (password), bukan cuma id/bankCode/role seperti
+     * reset_status/unlink_device — run() meneruskan $payload apa adanya ke
+     * handler, defaultnya array kosong supaya handler reset_status/
+     * unlink_device yang sudah ada (closure 3 parameter) tetap jalan tanpa
+     * perubahan apa pun.
+     */
+    public function test_run_passes_payload_through_to_the_handler(): void
+    {
+        $module = new class implements \CoreBank\Master\Modules\Contracts\ModuleContract
+        {
+            public array $received = [];
+
+            public function key(): string
+            {
+                return 'fake-payload';
+            }
+
+            public function columns(): array
+            {
+                return [];
+            }
+
+            public function baseQuery(): \Illuminate\Database\Eloquent\Builder
+            {
+                return \CoreBank\Master\Modules\Base\Models\Merchant::query();
+            }
+
+            public function slots(): array
+            {
+                return ['header_actions' => [], 'extra_columns' => [], 'extra_filters' => []];
+            }
+
+            public function formFields(): array
+            {
+                return [];
+            }
+
+            public function filters(): array
+            {
+                return [];
+            }
+
+            public function actions(): array
+            {
+                return ['create' => false, 'update' => false, 'delete' => false, 'export' => false, 'import' => false];
+            }
+
+            public function customActions(): array
+            {
+                return [
+                    'echo_payload' => [
+                        'label' => 'Echo Payload',
+                        'permission' => 'fake-payload.echo_payload',
+                        'handler' => function (int|string $id, string $bankCode, string $role, array $payload = []) {
+                            $this->received = $payload;
+
+                            return $payload;
+                        },
+                    ],
+                ];
+            }
+        };
+
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'bank-a',
+            'role' => 'admin',
+            'module_key' => 'fake-payload.echo_payload',
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $result = (new CustomActionService())->run($module, 'echo_payload', 1, 'bank-a', 'admin', ['new_password' => 'secret123']);
+
+        $this->assertSame(['new_password' => 'secret123'], $result);
+    }
+
+    /**
      * CustomActionService::run() lolos pengecekannya sendiri (permission aksi
      * custom ada), TAPI handler internal (CrudActionService::update(), lewat
      * retrofit Task 12) melempar ModuleAccessDeniedException karena izin

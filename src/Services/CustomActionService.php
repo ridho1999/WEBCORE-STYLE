@@ -16,7 +16,15 @@ class CustomActionService
      * izin aksi custom itu sendiri (definition['permission']), bukan
      * pengganti pengecekan izin modul dasar.
      */
-    public function run(ModuleContract $module, string $actionKey, int|string $entityId, string $bankCode, string $role): mixed
+    /**
+     * $payload: nilai tambahan di luar id/bankCode/role yang dibutuhkan
+     * sebagian handler (mis. UserModule::customActions()['reset_password']
+     * butuh password baru) — default array kosong supaya handler lama yang
+     * closure-nya cuma 3 parameter (reset_status, unlink_device) tetap jalan
+     * tanpa perubahan apa pun; PHP mengabaikan argumen ekstra yang dikirim
+     * ke closure dengan parameter lebih sedikit.
+     */
+    public function run(ModuleContract $module, string $actionKey, int|string $entityId, string $bankCode, string $role, array $payload = []): mixed
     {
         $definitions = $module->customActions();
 
@@ -30,7 +38,7 @@ class CustomActionService
             throw CustomActionNotAllowedException::forAction($actionKey, $module->key());
         }
 
-        $result = $definition['handler']($entityId, $bankCode, $role);
+        $result = $definition['handler']($entityId, $bankCode, $role, $payload);
 
         app(AuditService::class)->record(
             'custom:'.$actionKey,

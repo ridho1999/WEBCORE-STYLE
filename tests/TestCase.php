@@ -600,6 +600,52 @@ abstract class TestCase extends Orchestra
             $table->string('no_resi')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "park_transaction" (2026-12-24) ===
+        Schema::create('reff_park_type', function (Blueprint $table) {
+            $table->unsignedInteger('park_type_id')->primary();
+            $table->string('park_type_nm');
+            $table->timestamps();
+        });
+
+        // Pelanggan berlangganan parkir (bulanan dkk) -- membership_period_id
+        // mengacu ke park_membership_period yang sudah ada (id, period_count,
+        // is_active). period_count dipakai modul untuk menyusun "period_desc"
+        // tampilan (mis. "3 Bulan"), karena tabel yang sudah ada menyimpan
+        // angka periode, bukan teks deskripsi siap pakai seperti project lama.
+        Schema::create('park_membership', function (Blueprint $table) {
+            $table->id();
+            $table->string('member_name');
+            $table->unsignedBigInteger('membership_period_id')->nullable();
+            $table->timestamps();
+        });
+
+        // Padanan dari park_transaction di project lama -- dipakai
+        // ParkirReportModule, ParkMembershipReportModule, ParkirSummaryModule.
+        // member_id hanya dipakai transaksi langganan (ParkMembership);
+        // nullable untuk transaksi parkir biasa.
+        Schema::create('park_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->dateTime('transaction_time');
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedInteger('park_type')->nullable();
+            $table->unsignedBigInteger('vehicle_type_id')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->dateTime('time_in')->nullable();
+            $table->dateTime('time_out')->nullable();
+            $table->decimal('penalty_amount', 15, 2)->default(0);
+            $table->string('plat_no')->nullable();
+            $table->string('card_no')->nullable();
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->string('no_resi')->nullable();
+            $table->string('user_uid')->nullable();
+            $table->unsignedBigInteger('member_id')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

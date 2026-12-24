@@ -979,6 +979,37 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_parent')->default(false);
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "Monitoring" (2026-12-24) ===
+        // Retrofit: close_at dipakai LaporanStatusMerchantMonitoring (tanggal
+        // merchant ditutup) -- nullable, aditif.
+        Schema::table('merchants', function (Blueprint $table) {
+            $table->dateTime('close_at')->nullable();
+        });
+        // Retrofit: reason dipakai MonitoringEdcMonitoring (alasan unlink
+        // device). Source lama punya App\Support\DeviceUnlinkReason, sebuah
+        // shim introspeksi schema runtime untuk mendukung tenant lama yang
+        // belum punya kolom ini -- di sini dipilih langsung satu schema
+        // kanonik (kolom ada), konsisten dengan keputusan yang sama untuk
+        // SamsatPaymentType::resolve() di grup 13 (tidak mem-port deteksi
+        // schema lintas-tenant, cukup satu bentuk kanonik yang konsisten
+        // dengan modul lain di tier ini).
+        Schema::table('devices', function (Blueprint $table) {
+            $table->string('reason')->nullable();
+        });
+        // Padanan dari device_ping di project lama -- log ping EDC/device,
+        // dipakai MonitoringEdcMonitoring. Catatan: TIDAK dideduplikasi ke
+        // "ping terakhir per device" -- source lama menampilkan setiap baris
+        // ping apa adanya (log historis), diurutkan per cabang lalu per
+        // waktu ping terbaru.
+        Schema::create('device_ping', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->dateTime('last_ping')->nullable();
+            $table->decimal('lat', 10, 6)->nullable();
+            $table->decimal('lon', 10, 6)->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

@@ -15,6 +15,7 @@ use CoreBank\Master\Http\Middleware\TrustProxies;
 use CoreBank\Master\Http\Livewire\ModuleFilterBar;
 use CoreBank\Master\Http\Livewire\ModuleForm;
 use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Modules\Base\BrandModule;
 use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
@@ -48,6 +49,10 @@ class MasterServiceProvider extends ServiceProvider
             // ModuleTable (Task 7) sudah butuh Registry::resolve('device', ...) bekerja,
             // sebelum route produksi (Task 8) sempat dibuat. Lihat ledger ruling.
             $registry->register('device', DeviceModule::class);
+            // Modul bisnis ketiga — Ref sederhana tanpa join lintas-modul atau
+            // custom action, membuktikan pola generik tetap berlaku tanpa
+            // tambahan apa pun di Registry/ModuleTable/route produksi.
+            $registry->register('brand', BrandModule::class);
 
             return $registry;
         });

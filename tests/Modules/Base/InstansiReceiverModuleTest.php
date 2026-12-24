@@ -13,7 +13,10 @@ class InstansiReceiverModuleTest extends TestCase
         $module = new InstansiReceiverModule();
 
         $this->assertSame('instansi_receiver', $module->key());
-        $this->assertSame(['instansi_receiver_name', 'account_receiver', 'account_no', 'created_at'], array_column($module->columns(), 'key'));
+        $this->assertSame(
+            ['instansi_receiver_name', 'account_receiver', 'account_no', 'group', 'kota_name', 'created_at'],
+            array_column($module->columns(), 'key')
+        );
         $this->assertSame(['header_actions', 'extra_columns', 'extra_filters'], array_keys($module->slots()));
     }
 
@@ -37,8 +40,11 @@ class InstansiReceiverModuleTest extends TestCase
     {
         $module = new InstansiReceiverModule();
 
-        $this->assertSame(['instansi_receiver_name', 'account_receiver', 'account_no'], array_column($module->formFields(), 'key'));
-        $this->assertSame(['instansi_receiver_name'], array_column($module->filters(), 'key'));
+        $this->assertSame(
+            ['instansi_receiver_name', 'account_receiver', 'account_no', 'group', 'kota_id'],
+            array_column($module->formFields(), 'key')
+        );
+        $this->assertSame(['instansi_receiver_name', 'group'], array_column($module->filters(), 'key'));
     }
 
     public function test_account_fields_are_nullable(): void
@@ -57,5 +63,18 @@ class InstansiReceiverModuleTest extends TestCase
         $names = (new InstansiReceiverModule())->baseQuery()->orderBy('id')->pluck('instansi_receiver_name')->all();
 
         $this->assertSame(['Dinas Perhubungan', 'Dinas Lingkungan Hidup'], $names);
+    }
+
+    public function test_kota_name_falls_back_to_dash_when_not_a_kabkota_receiver(): void
+    {
+        $kotaId = \Illuminate\Support\Facades\DB::table('reff_kota')->insertGetId([
+            'name_kota' => 'Palangkaraya', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $withKota = InstansiReceiver::create(['instansi_receiver_name' => 'Bapenda Kota Palangkaraya', 'group' => 'kabkota', 'kota_id' => $kotaId]);
+        $withoutKota = InstansiReceiver::create(['instansi_receiver_name' => 'PT Jasa Raharja', 'group' => 'jasaraharja']);
+
+        $this->assertSame('Palangkaraya', $withKota->kota_name);
+        $this->assertSame('-', $withoutKota->kota_name);
     }
 }

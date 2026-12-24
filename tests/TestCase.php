@@ -525,6 +525,81 @@ abstract class TestCase extends Orchestra
             $table->string('no_resi')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "pasar_transaction"/"pasar_billing" (2026-12-24) ===
+        // Katalog tipe pembayaran pasar (dipakai juga oleh grup lain yang punya
+        // payment_type_id numerik serupa) -- kode numerik (1=tunai, 2=debit,
+        // 4=qris, 8=kredit) dipertahankan apa adanya dari project lama.
+        Schema::create('reff_payment_type', function (Blueprint $table) {
+            $table->unsignedInteger('payment_type_id')->primary();
+            $table->string('payment_type_nm');
+            $table->timestamps();
+        });
+
+        Schema::create('reff_billing_status', function (Blueprint $table) {
+            $table->unsignedInteger('billing_status_id')->primary();
+            $table->string('billing_status_translate');
+            $table->timestamps();
+        });
+
+        // Toko (petak/kios) di dalam sebuah pasar -- satu merchant (mid) bisa
+        // punya banyak toko. merchant_toko_type/reff_toko_type di project lama
+        // di-join tapi tidak pernah benar-benar disurfacekan di kolom output
+        // manapun (TODO stub di SummaryPasarSummary) -- tidak dibawa ke sini.
+        Schema::create('toko', function (Blueprint $table) {
+            $table->id();
+            $table->string('toko_nm');
+            $table->string('mid')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('billing_detail', function (Blueprint $table) {
+            $table->id();
+            $table->string('self_assesment_notes')->nullable();
+            $table->decimal('self_assesment_amount', 15, 2)->default(0);
+            $table->decimal('self_assesment_cubic_size', 10, 2)->default(0);
+            $table->decimal('total_amount', 15, 2)->default(0);
+            $table->decimal('total_billing_penalty', 15, 2)->default(0);
+            $table->string('reason_penalty')->nullable();
+            $table->string('reason_penalty_and_billing')->nullable();
+            $table->string('reason_fine_and_penalty')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('pasar_billing', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->unsignedBigInteger('billing_detail_id')->nullable();
+            $table->unsignedBigInteger('toko_id')->nullable();
+            $table->dateTime('create_billing_date');
+            $table->unsignedInteger('billing_status_id')->nullable();
+            // amount -- nominal tagihan pasar yang tercatat di level billing
+            // untuk transaksi ini (dipakai LaporanMarketReport sebagai "amount"
+            // utama, terpisah dari pasar_transaction.amount yang dipakai
+            // SummaryPasarSummary untuk rekap jumlah/nominal per status).
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('pasar_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->dateTime('transaction_time');
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedBigInteger('toko_id')->nullable();
+            // user_uid -- dipadankan ke users.username (bukan kolom user_uid
+            // string terpisah seperti project lama) karena tabel users bersih
+            // yang sudah ada memakai username sebagai identifier unik.
+            $table->string('user_uid')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->string('card_no')->nullable();
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->string('no_resi')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

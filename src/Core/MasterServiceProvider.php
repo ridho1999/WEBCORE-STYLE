@@ -56,6 +56,9 @@ use CoreBank\Master\Modules\Base\PinpadReportModule;
 use CoreBank\Master\Modules\Base\PinpadV2ReportModule;
 use CoreBank\Master\Modules\Base\FeebasedAgentReportModule;
 use CoreBank\Master\Modules\Base\PurchaseReportModule;
+use CoreBank\Master\Modules\Base\MarketReportModule;
+use CoreBank\Master\Modules\Base\BillingMarketReportModule;
+use CoreBank\Master\Modules\Base\PasarSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -136,6 +139,9 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_pinpad_v2', PinpadV2ReportModule::class);
             $registry->register('laporan_feebased_agent', FeebasedAgentReportModule::class);
             $registry->register('laporan_purchase', PurchaseReportModule::class);
+            $registry->register('laporan_market', MarketReportModule::class);
+            $registry->register('laporan_billing_market', BillingMarketReportModule::class);
+            $registry->register('summary_pasar', PasarSummaryModule::class);
 
             return $registry;
         });

@@ -45,6 +45,13 @@ use CoreBank\Master\Modules\Base\TransactionReportModule;
 use CoreBank\Master\Modules\Base\RekapTrxReportModule;
 use CoreBank\Master\Modules\Base\LakupandaiSummaryModule;
 use CoreBank\Master\Modules\Base\PaymentReportModule;
+use CoreBank\Master\Modules\Base\FeebasedMdrReportModule;
+use CoreBank\Master\Modules\Base\FeeBasedMdrSummaryModule;
+use CoreBank\Master\Modules\Base\SaleReportModule;
+use CoreBank\Master\Modules\Base\SamsatV2ReportModule;
+use CoreBank\Master\Modules\Base\TransferReportModule;
+use CoreBank\Master\Modules\Base\MerchantSummaryModule;
+use CoreBank\Master\Modules\Base\PenjualanSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -114,6 +121,13 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_rekap_trx', RekapTrxReportModule::class);
             $registry->register('summary_lakupandai', LakupandaiSummaryModule::class);
             $registry->register('laporan_payment', PaymentReportModule::class);
+            $registry->register('laporan_feebased_mdr', FeebasedMdrReportModule::class);
+            $registry->register('summary_feebased_mdr', FeeBasedMdrSummaryModule::class);
+            $registry->register('laporan_sale', SaleReportModule::class);
+            $registry->register('laporan_samsat_v2', SamsatV2ReportModule::class);
+            $registry->register('laporan_transfer', TransferReportModule::class);
+            $registry->register('summary_merchant', MerchantSummaryModule::class);
+            $registry->register('summary_penjualan', PenjualanSummaryModule::class);
 
             return $registry;
         });

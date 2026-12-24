@@ -59,12 +59,47 @@ class ModuleFormTest extends TestCase
             ->assertSet('values.serial_number', 'SN201');
     }
 
+    /**
+     * Fix review finding I2: addError() harus memakai key PERSIS sama
+     * dengan binding path yang dipakai field partial ("values.{field}"),
+     * bukan key field telanjang — kalau tidak, @error() di view tidak akan
+     * pernah cocok meskipun error bag "punya" entrinya di key yang salah.
+     */
     public function test_validation_errors_from_crud_action_service_surface_on_the_component(): void
     {
         Livewire::test(ModuleForm::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
             ->call('openCreate')
             ->call('save')
-            ->assertHasErrors('serial_number');
+            ->assertHasErrors('values.serial_number');
+    }
+
+    /**
+     * Regresi nyata untuk I2: membuktikan pesan validasi benar-benar MUNCUL
+     * di HTML yang dirender, bukan cuma "ada" di error bag Livewire dengan
+     * key yang ternyata tidak pernah dibaca @error() di view mana pun.
+     */
+    public function test_validation_error_message_actually_renders_in_the_form_html(): void
+    {
+        $html = Livewire::test(ModuleForm::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('openCreate')
+            ->call('save')
+            ->html();
+
+        $this->assertStringContainsString('text-red-600', $html);
+    }
+
+    /**
+     * Fix review finding I3: tanpa opsi kosong, sebuah brand yang sudah
+     * terisi (lewat openEdit) tidak bisa dikosongkan kembali lewat UI —
+     * select selalu memaksa nilai pertama dalam daftar begitu dirender.
+     */
+    public function test_brand_select_field_renders_a_blank_option(): void
+    {
+        $html = Livewire::test(ModuleForm::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('openCreate')
+            ->html();
+
+        $this->assertMatchesRegularExpression('/<select[^>]*wire:model="values\.device_brand_id"[^>]*>\s*<option value="">/', $html);
     }
 
     public function test_successful_save_dispatches_module_table_refresh(): void

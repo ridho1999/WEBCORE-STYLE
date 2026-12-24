@@ -5,4 +5,10 @@
         <span class="text-sm text-gray-500">s/d</span>
         <input type="date" wire:model="{{ ($binding ?? $key).'.to' }}" class="border border-gray-300 rounded px-3 py-1.5 text-sm">
     </div>
+    @error(($binding ?? $key).'.from')
+        <span class="text-xs text-red-600">{{ $message }}</span>
+    @enderror
+    @error(($binding ?? $key).'.to')
+        <span class="text-xs text-red-600">{{ $message }}</span>
+    @enderror
 </div>

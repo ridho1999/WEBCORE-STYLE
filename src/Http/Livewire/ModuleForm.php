@@ -102,8 +102,18 @@ class ModuleForm extends Component
                 app(CrudActionService::class)->update($module, $this->editingId, $this->values, $this->bankCode, $this->role);
             }
         } catch (ModuleValidationException $e) {
+            // Fix review finding I2: addError() sebelumnya dipanggil dengan
+            // key MENTAH field ($field, misal "serial_number"), padahal
+            // setiap field di module-form.blade.php di-bind lewat
+            // "values.{$field['key']}" (lihat binding yang dikirim ke
+            // @include di bawah). Error bag Livewire dicocokkan BERDASARKAN
+            // KEY PERSIS itu — @error('values.serial_number') di partial
+            // field tidak akan pernah cocok dengan error yang disimpan di
+            // bawah key 'serial_number' telanjang, jadi pesan validasi
+            // TIDAK PERNAH muncul di UI nyata meskipun assertHasErrors() di
+            // level servis terlihat lolos.
             foreach ($e->errors() as $field => $messages) {
-                $this->addError($field, $messages[0]);
+                $this->addError("values.{$field}", $messages[0]);
             }
 
             return;

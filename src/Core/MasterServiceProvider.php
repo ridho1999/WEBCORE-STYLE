@@ -8,6 +8,7 @@ use CoreBank\Master\Console\Commands\PatchApply;
 use CoreBank\Master\Console\Commands\PatchCheck;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Console\Commands\SetFeatureFlag;
+use CoreBank\Master\Http\Middleware\CheckFeatureFlag;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
@@ -15,6 +16,8 @@ use CoreBank\Master\Http\Middleware\TrustProxies;
 use CoreBank\Master\Http\Livewire\ModuleFilterBar;
 use CoreBank\Master\Http\Livewire\ModuleForm;
 use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Http\Livewire\SamsatFundRemittanceDashboard;
+use CoreBank\Master\Http\Livewire\SamsatSlipDepositDashboard;
 use CoreBank\Master\Modules\Base\BrandModule;
 use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
@@ -232,6 +235,8 @@ class MasterServiceProvider extends ServiceProvider
         Livewire::component('master::livewire.module-table', ModuleTable::class);
         Livewire::component('master::livewire.module-form', ModuleForm::class);
         Livewire::component('master::livewire.module-filter-bar', ModuleFilterBar::class);
+        Livewire::component('master::livewire.samsat-fund-remittance-dashboard', SamsatFundRemittanceDashboard::class);
+        Livewire::component('master::livewire.samsat-slip-deposit-dashboard', SamsatSlipDepositDashboard::class);
 
         // Hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
         // channel itu sendiri di config/logging.php miliknya — supaya
@@ -348,6 +353,10 @@ class MasterServiceProvider extends ServiceProvider
 
         $this->app['router']->aliasMiddleware('module.feature', CheckModuleFeatureGate::class);
         $this->app['router']->aliasMiddleware('module.permission', CheckModulePermission::class);
+        // Fitur non-ModuleContract (dashboard Samsat, dsb.) -- lihat
+        // doc-comment CheckFeatureFlag untuk kenapa ini terpisah dari
+        // module.feature.
+        $this->app['router']->aliasMiddleware('feature.flag', CheckFeatureFlag::class);
 
         // Retrofit (Task 10): jejak login/logout/gagal login ditulis lewat closure
         // event bawaan Laravel langsung ke AuditService — satu tabel audit_logs yang
@@ -458,5 +467,37 @@ class MasterServiceProvider extends ServiceProvider
                 })
                 ->name("master.modules.$key");
         }
+
+        // Dashboard Samsat: BUKAN ModuleContract (lihat doc-comment
+        // SamsatFundRemittanceDashboard/SamsatSlipDepositDashboard), jadi
+        // route-nya didaftarkan manual di sini, bukan lewat loop
+        // Registry::keys() di atas. feature.flag dipakai alih-alih
+        // module.feature supaya tidak perlu mendaftarkan dashboard ini
+        // sebagai ModuleContract palsu hanya demi lolos Registry::has().
+        Route::middleware(['web', 'feature.flag:samsat_rekonsiliasi_dana', 'module.permission:samsat_rekonsiliasi_dana'])
+            ->get('/samsat/rekonsiliasi-dana', function () {
+                return view('master::samsat-fund-remittance-page', [
+                    'bankCode' => app(BankConfig::class)->code(),
+                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                ]);
+            })
+            ->name('master.samsat.fund-remittance.page');
+
+        Route::middleware(['web', 'feature.flag:samsat_rekonsiliasi_dana', 'module.permission:samsat_rekonsiliasi_dana'])
+            ->get('/samsat/rekonsiliasi-dana/export/{jenis}', [\CoreBank\Master\Http\Controllers\SamsatExportController::class, 'fundRemittance'])
+            ->name('master.samsat.fund-remittance.export');
+
+        Route::middleware(['web', 'feature.flag:samsat_slip_deposit', 'module.permission:samsat_slip_deposit'])
+            ->get('/samsat/slip-deposit', function () {
+                return view('master::samsat-slip-deposit-page', [
+                    'bankCode' => app(BankConfig::class)->code(),
+                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                ]);
+            })
+            ->name('master.samsat.slip-deposit.page');
+
+        Route::middleware(['web', 'feature.flag:samsat_slip_deposit', 'module.permission:samsat_slip_deposit'])
+            ->get('/samsat/slip-deposit/export/{jenis}', [\CoreBank\Master\Http\Controllers\SamsatExportController::class, 'slipDeposit'])
+            ->name('master.samsat.slip-deposit.export');
     }
 }

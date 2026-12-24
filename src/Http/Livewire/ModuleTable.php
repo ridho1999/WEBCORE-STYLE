@@ -5,13 +5,17 @@ namespace CoreBank\Master\Http\Livewire;
 use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Modules\FeatureGate;
+use CoreBank\Master\Modules\Filters\FilterTypeRegistry;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Pagination\CursorPaginator;
 use CoreBank\Master\Services\AuditService;
+use CoreBank\Master\Services\CustomActionService;
 use CoreBank\Master\Services\MenuPermissionService;
 use CoreBank\Master\Services\SensitiveDataService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\View\View;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 class ModuleTable extends Component
@@ -44,6 +48,12 @@ class ModuleTable extends Component
      * previousPage() can go back without re-deriving anything.
      */
     public array $priorCursors = [];
+
+    /**
+     * key=>value aktif dari ModuleFilterBar (Task 6), diterapkan ke
+     * baseQuery() di loadPage() sebelum paginasi.
+     */
+    public array $activeFilters = [];
 
     public function mount(string $moduleKey, string $bankCode, string $role): void
     {
@@ -120,6 +130,30 @@ class ModuleTable extends Component
         $this->loadPage($this->cursor);
     }
 
+    #[On('module-table:filters-updated')]
+    public function updateFilters(array $filters): void
+    {
+        $this->activeFilters = $filters;
+        $this->cursor = null;
+        $this->priorCursors = [];
+        $this->loadPage(null);
+    }
+
+    #[On('module-table:refresh')]
+    public function refresh(): void
+    {
+        $this->loadPage($this->cursor);
+    }
+
+    public function runCustomAction(string $actionKey, int|string $id): void
+    {
+        $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
+
+        app(CustomActionService::class)->run($module, $actionKey, $id, $this->bankCode, $this->role);
+
+        $this->loadPage($this->cursor);
+    }
+
     protected function loadPage(?int $cursor): void
     {
         // Retrofit kritis (Task 8): resolveBase() diganti resolve() supaya file
@@ -127,7 +161,8 @@ class ModuleTable extends Component
         // benar-benar dibaca dan berefek di jalur nyata ini — sebelumnya file
         // override tidak pernah dibaca sama sekali lewat ModuleTable.
         $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
-        $page = app(CursorPaginator::class)->paginate($module->baseQuery(), $cursor, 25);
+        $query = $this->applyActiveFilters($module);
+        $page = app(CursorPaginator::class)->paginate($query, $cursor, 25);
 
         $rows = array_map(
             static fn ($row) => $row->toArray(),
@@ -142,6 +177,27 @@ class ModuleTable extends Component
         // loadPage() ini) supaya tidak ada jalur navigasi yang luput.
         $this->rows = $this->maskSensitiveRows($rows, $module);
         $this->hasMore = $page->hasMore();
+    }
+
+    private function applyActiveFilters(ModuleContract $module): Builder
+    {
+        $query = $module->baseQuery();
+
+        if (empty($this->activeFilters)) {
+            return $query;
+        }
+
+        $filterDefs = array_column($module->filters(), 'type', 'key');
+
+        foreach ($this->activeFilters as $key => $value) {
+            if (! isset($filterDefs[$key])) {
+                continue;
+            }
+
+            $query = app(FilterTypeRegistry::class)->applierFor($filterDefs[$key])->apply($query, $key, $value);
+        }
+
+        return $query;
     }
 
     private function maskSensitiveRows(array $rows, ModuleContract $module): array
@@ -169,6 +225,16 @@ class ModuleTable extends Component
 
         return view('master::livewire.module-table', [
             'columns' => $module->columns(),
+            'actions' => $module->actions(),
+            // Hanya custom action yang izinnya SENDIRI (definition['permission'])
+            // dipunyai bankCode/role saat ini yang dirender sebagai tombol —
+            // defense in depth: CustomActionService::run() (dipanggil dari
+            // runCustomAction() di atas) memeriksa ulang izin yang sama
+            // server-side terlepas dari apakah tombolnya pernah dirender.
+            'customActions' => array_filter(
+                $module->customActions(),
+                fn (array $def) => app(MenuPermissionService::class)->canAccess($this->bankCode, $this->role, $def['permission']),
+            ),
         ]);
     }
 }

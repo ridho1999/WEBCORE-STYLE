@@ -35,6 +35,10 @@ use CoreBank\Master\Modules\Base\MerchantCategoryModule;
 use CoreBank\Master\Modules\Base\ProductModule;
 use CoreBank\Master\Modules\Base\InstansiReceiverModule;
 use CoreBank\Master\Modules\Base\ReasonBillingWaiverModule;
+use CoreBank\Master\Modules\Base\KotaModule;
+use CoreBank\Master\Modules\Base\KodeCabangModule;
+use CoreBank\Master\Modules\Base\PajakModule;
+use CoreBank\Master\Modules\Base\UptSamsatModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -94,6 +98,10 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('product', ProductModule::class);
             $registry->register('instansi_receiver', InstansiReceiverModule::class);
             $registry->register('reason_billing_waiver', ReasonBillingWaiverModule::class);
+            $registry->register('kota', KotaModule::class);
+            $registry->register('kode_cabang', KodeCabangModule::class);
+            $registry->register('pajak', PajakModule::class);
+            $registry->register('upt_samsat', UptSamsatModule::class);
 
             return $registry;
         });

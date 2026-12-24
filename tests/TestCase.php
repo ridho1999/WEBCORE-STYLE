@@ -346,7 +346,15 @@ abstract class TestCase extends Orchestra
         Schema::create('responsecode', function (Blueprint $table) {
             $table->id();
             $table->string('service_id')->nullable();
-            $table->string('response_uid')->nullable();
+            // Retrofit (grup "event", 2026-12-24): diubah dari string ke
+            // unsignedInteger -- belum dipakai modul manapun sebelumnya
+            // (lihat TransferReportModule, yang sengaja tidak join ke tabel
+            // ini), jadi aman diubah. LaporanStatusTrxReport memakai kolom
+            // ini langsung sebagai id CursorPaginator (bukan ROW_NUMBER()
+            // sintetis seperti modul agregat lain), karena nilainya memang
+            // dimaksudkan sebagai identitas baris yang ditampilkan ke user
+            // (kode respons), bukan sekadar nomor urut internal.
+            $table->unsignedInteger('response_uid')->nullable();
             $table->string('lang')->default('in');
             $table->string('response_desc')->nullable();
             $table->timestamps();
@@ -455,6 +463,21 @@ abstract class TestCase extends Orchestra
             $table->decimal('samsat_pokok_sp3', 15, 2)->default(0);
             $table->decimal('samsat_jml_denda', 15, 2)->default(0);
             $table->decimal('samsat_jml_bayar', 15, 2)->default(0);
+        });
+
+        // === Tier Report & Summary — grup "event" (2026-12-24) ===
+        // Padanan dari event di project lama -- log kode respons switching
+        // per transaksi (dipakai LaporanStatusTrxReport untuk rekap
+        // frekuensi/persentase per kode respons). responsecode.response_desc
+        // di atas dipakai sebagai padanan responsecode.msg di source lama
+        // (nama kolom beda, makna sama -- sama seperti penyelarasan
+        // billing_status_translate/billing_status_name di grup 9) alih-alih
+        // menambah kolom duplikat.
+        Schema::create('event', function (Blueprint $table) {
+            $table->id();
+            $table->string('response_uid')->nullable();
+            $table->dateTime('crtdt')->nullable();
+            $table->timestamps();
         });
 
         // === Tier Report & Summary — grup "transfer_transaction" (2026-12-24) ===

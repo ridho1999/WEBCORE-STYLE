@@ -29,6 +29,7 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 
 class MasterServiceProvider extends ServiceProvider
@@ -256,5 +257,25 @@ class MasterServiceProvider extends ServiceProvider
         // route yang memakai grup 'web' tanpa aplikasi bank perlu mengedit
         // apa pun) — mekanisme yang benar untuk middleware yang butuh sesi.
         $this->app[Kernel::class]->appendMiddlewareToGroup('web', EnforceSingleSession::class);
+
+        // Retrofit (Task 8, plan 2026-12-24): route produksi /modules/{key} yang
+        // sebelumnya SENGAJA tidak ada (lihat komentar lama di tests/TestCase.php,
+        // dihapus task ini) — satu route per key TERDAFTAR di Registry, bukan satu
+        // route wildcard {key}, karena middleware-alias Laravel ("module.feature:$key")
+        // adalah string statis yang di-bake saat REGISTRASI route, bukan disubstitusi
+        // dari segmen URL (lihat Keputusan Desain spec). bankCode/role diturunkan
+        // server-side di sini (BankConfig::code(), auth()->user()?->role), tidak
+        // pernah dari input route/query yang dikontrol klien.
+        foreach ($this->app->make(Registry::class)->keys() as $key) {
+            Route::middleware(['web', "module.feature:$key", "module.permission:$key"])
+                ->get("/modules/$key", function () use ($key) {
+                    return view('master::module-page', [
+                        'moduleKey' => $key,
+                        'bankCode' => $this->app->make(BankConfig::class)->code(),
+                        'role' => auth()->user()?->role,
+                    ]);
+                })
+                ->name("master.modules.$key");
+        }
     }
 }

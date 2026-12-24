@@ -85,14 +85,15 @@ abstract class TestCase extends Orchestra
         });
     }
 
-    // Retrofit (Task 9): route TEST-ONLY — package master SENGAJA tidak mendaftarkan
-    // route produksi untuk /modules/{key} (wiring Livewire penuh ke routing ditunda ke
-    // plan berikutnya), tapi test middleware butuh route HTTP nyata untuk membuktikan
-    // middleware-nya benar-benar jalan di konteks request. Task 12 menambah middleware
-    // module.permission:merchant ke route test yang sama ini.
-    protected function defineRoutes($router): void
-    {
-        $router->get('/modules/merchant', fn () => response('OK'))
-            ->middleware(['web', 'module.feature:merchant', 'module.permission:merchant']);
-    }
+    // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —
+    // MasterServiceProvider::boot() sekarang mendaftarkan route produksi nyata
+    // untuk /modules/merchant (dan setiap key lain terdaftar di Registry) dengan
+    // middleware yang sama persis (web, module.feature:merchant, module.permission:merchant).
+    // Mendaftarkan keduanya akan menduplikasi URI yang sama. Lihat ledger ruling:
+    // semua test yang memukul /modules/merchant (CheckModuleFeatureGateTest,
+    // CheckModulePermissionTest, EnforceSingleSessionTest, MerchantModuleContractTest)
+    // hanya memeriksa status response (assertOk()/assertForbidden()/assertStatus()),
+    // tidak pernah body-nya — jadi body yang sekarang berupa module-page.blade.php
+    // sungguhan (bukan lagi string literal "OK") tidak mematahkan satupun assertion
+    // yang sudah ada.
 }

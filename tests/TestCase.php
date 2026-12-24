@@ -676,6 +676,91 @@ abstract class TestCase extends Orchestra
             $table->unsignedInteger('kalteng_sync_status')->default(0);
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "general_retribusi_transaction"
+        // (2026-12-24) ===
+        // Katalog kategori/jenis retribusi. type_retribusi membedakan dua
+        // kelompok laporan lama: 'common' (LaporanRetribusiCustomReport,
+        // SummaryGeneralSummary) vs 'noncommon' (LaporanRetribusiHewanReport,
+        // SummaryHewanSummary).
+        Schema::create('reff_general', function (Blueprint $table) {
+            $table->unsignedBigInteger('general_id')->primary();
+            $table->string('keterangan');
+            $table->string('type_retribusi');
+            $table->timestamps();
+        });
+
+        Schema::create('reff_general_type', function (Blueprint $table) {
+            $table->unsignedBigInteger('general_type_id')->primary();
+            $table->string('keterangan');
+            $table->timestamps();
+        });
+
+        // Dipakai khusus modul Summary (General/Hewan) dari project lama --
+        // berbeda dari pola "name_brand via config_map id_brand_mobile" yang
+        // dipakai modul lain di tier ini; di sini legacy source benar-benar
+        // join ke reff_brand.name_brand secara langsung.
+        Schema::create('reff_brand', function (Blueprint $table) {
+            $table->unsignedBigInteger('id_brand')->primary();
+            $table->string('name_brand');
+            $table->timestamps();
+        });
+
+        Schema::create('merchant_general_retribusi_type', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('general_id')->nullable();
+            $table->unsignedBigInteger('general_type_id')->nullable();
+            $table->timestamps();
+        });
+
+        // Padanan dari general_retribusi_transaction di project lama --
+        // transaksi retribusi umum (parkir pasar/kios, dsb -- 'common') dan
+        // retribusi hewan/ternak ('noncommon'). nomor/nama dipakai khusus
+        // laporan Hewan (nomor referensi ternak, nama juragan/pemilik).
+        Schema::create('general_retribusi_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->dateTime('transaction_time');
+            $table->string('user_uid')->nullable();
+            $table->string('card_no')->nullable();
+            $table->string('no_resi')->nullable();
+            $table->string('nomor')->nullable();
+            $table->string('nama')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('general_retribusi_transaction_detail', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->unsignedBigInteger('merchant_general_retribusi_type_id')->nullable();
+            $table->decimal('qty', 15, 2)->default(0);
+            $table->decimal('harga', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        // Checkout tiket hewan (jumlah awal vs sisa belum terjual) -- hanya
+        // dipakai laporan/summary Hewan.
+        Schema::create('general_retribusi_transaction_checkout', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->unsignedBigInteger('merchant_general_retribusi_type_id')->nullable();
+            $table->decimal('remaining_qty', 15, 2)->default(0);
+            $table->decimal('original_qty', 15, 2)->default(0);
+            $table->decimal('harga', 15, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('general_retribusi_checkout_batch', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->string('no_resi_checkout')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

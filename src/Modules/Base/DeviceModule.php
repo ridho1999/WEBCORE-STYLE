@@ -65,13 +65,17 @@ class DeviceModule implements ModuleContract
                 'order' => 2,
                 'rules' => ['required', 'string', 'max:255', 'unique:devices,imei'],
             ],
+            // Nullable (ruling, plan 2026-12-24 Task 5): brand hanya metadata,
+            // bukan field identitas wajib — device tetap valid tanpa brand
+            // tercatat (lihat Device::getBrandNameAttribute() yang sudah
+            // default ke '-' saat belum ada brand).
             [
                 'key' => 'device_brand_id',
                 'label' => 'Brand',
                 'type' => 'select',
                 'order' => 3,
                 'source' => fn () => DeviceBrand::query()->pluck('name', 'id')->all(),
-                'rules' => ['required', 'exists:device_brands,id'],
+                'rules' => ['nullable', 'exists:device_brands,id'],
             ],
             [
                 'key' => 'model',

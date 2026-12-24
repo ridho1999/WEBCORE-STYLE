@@ -125,6 +125,18 @@ class SamsatFundRemittanceServiceTest extends TestCase
         $this->assertSame(['group' => null, 'kota_id' => null], (new SamsatFundRemittanceService())->receiverScope());
     }
 
+    public function test_receiver_scope_rejects_an_unauthenticated_caller(): void
+    {
+        // No actingAs() at all -- auth()->user() is null. An unauthenticated
+        // caller must be refused, not silently treated as full-access: the
+        // route middleware is the first line of defense, but this guard is
+        // the one place that actually decides how much financial data a
+        // caller sees, so it must not trust an absent session as "no scope
+        // restriction needed".
+        $this->expectException(\Illuminate\Auth\Access\AuthorizationException::class);
+        (new SamsatFundRemittanceService())->receiverScope();
+    }
+
     public function test_receiver_scope_resolves_group_and_kota_from_instansi_receiver(): void
     {
         $kotaId = DB::table('reff_kota')->insertGetId(['name_kota' => 'Kapuas', 'created_at' => now(), 'updated_at' => now()]);

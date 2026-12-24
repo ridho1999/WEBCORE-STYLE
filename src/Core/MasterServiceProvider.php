@@ -54,6 +54,8 @@ use CoreBank\Master\Modules\Base\MerchantSummaryModule;
 use CoreBank\Master\Modules\Base\PenjualanSummaryModule;
 use CoreBank\Master\Modules\Base\PinpadReportModule;
 use CoreBank\Master\Modules\Base\PinpadV2ReportModule;
+use CoreBank\Master\Modules\Base\FeebasedAgentReportModule;
+use CoreBank\Master\Modules\Base\PurchaseReportModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -132,6 +134,8 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('summary_penjualan', PenjualanSummaryModule::class);
             $registry->register('laporan_pinpad', PinpadReportModule::class);
             $registry->register('laporan_pinpad_v2', PinpadV2ReportModule::class);
+            $registry->register('laporan_feebased_agent', FeebasedAgentReportModule::class);
+            $registry->register('laporan_purchase', PurchaseReportModule::class);
 
             return $registry;
         });

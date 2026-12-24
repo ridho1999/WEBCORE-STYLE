@@ -146,6 +146,46 @@ abstract class TestCase extends Orchestra
             $table->decimal('fee_parameter', 12, 2);
             $table->timestamps();
         });
+
+        // Batch B: katalog "nama/keterangan + is_active" sederhana, plus dua
+        // tabel yang digabung dari pasangan Ref lama (ReasonMerchant
+        // open/close; ReasonDevice difilter type='unlink').
+        Schema::create('reff_toko_type', function (Blueprint $table) {
+            $table->id();
+            $table->string('keterangan')->unique();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_vehicle_type', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_waste_member_type', function (Blueprint $table) {
+            $table->id();
+            $table->string('keterangan')->unique();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_reason_merchant', function (Blueprint $table) {
+            $table->id();
+            $table->string('reason');
+            $table->string('type'); // 'open' atau 'close'
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_reason_device', function (Blueprint $table) {
+            $table->id();
+            $table->string('reason');
+            $table->string('type')->default('unlink');
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

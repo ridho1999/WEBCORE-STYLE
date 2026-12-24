@@ -314,6 +314,24 @@ class ModuleTableTest extends TestCase
             ->assertCount('rows', 2);
     }
 
+    /**
+     * Fix review finding I6: middleware route hanya membungkus request HTTP
+     * pertama (sama seperti catatan mount() di atas) — reviewer membuktikan
+     * bahwa mencabut izin SETELAH komponen ter-mount tidak menghentikan
+     * refresh() tetap memuat baris baru, karena ensureAccessible() hanya
+     * pernah dipanggil sekali di mount() sebelum fix ini.
+     */
+    public function test_refresh_after_permission_is_revoked_mid_session_is_denied(): void
+    {
+        $component = Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+
+        DB::table('menu_permissions')->where('bank_code', 'demo')->where('role', 'admin')->where('module_key', 'merchant')->delete();
+
+        $this->expectException(ModuleAccessDeniedException::class);
+
+        $component->call('refresh');
+    }
+
     public function test_refresh_event_reloads_the_current_page(): void
     {
         $this->activateDeviceFeature();

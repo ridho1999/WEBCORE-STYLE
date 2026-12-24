@@ -75,15 +75,15 @@ class ModuleTable extends Component
         $this->cursor = null;
         $this->priorCursors = [];
 
-        // Retrofit (Task 12): middleware route (module.feature/module.permission)
-        // hanya membungkus request HTTP PERTAMA yang merender halaman. Interaksi
-        // Livewire berikutnya (nextPage/previousPage, nanti form/filter/aksi) lewat
-        // endpoint internal Livewire, BUKAN lewat route yang dibungkus middleware
-        // itu — kalau ModuleTable tidak memeriksa ulang sendiri di sini, fitur
-        // nonaktif/role tanpa izin tetap bisa terus memuat data lewat komponen yang
-        // sudah ter-mount di browser.
-        $this->ensureAccessible();
-
+        // Retrofit (Task 12), diperluas oleh fix review finding I6:
+        // middleware route (module.feature/module.permission) hanya
+        // membungkus request HTTP PERTAMA yang merender halaman. Interaksi
+        // Livewire berikutnya (nextPage/previousPage/refresh/updateFilters)
+        // lewat endpoint internal Livewire, BUKAN lewat route yang
+        // dibungkus middleware itu — ensureAccessible() dipanggil DI DALAM
+        // loadPage() (bukan hanya di sini, di mount()) persis supaya
+        // pencabutan fitur/izin SETELAH mount() juga berlaku di setiap
+        // jalur yang memuat ulang data, bukan cuma render pertama.
         $this->loadPage($this->cursor);
     }
 
@@ -190,6 +190,16 @@ class ModuleTable extends Component
 
     protected function loadPage(?int $cursor): void
     {
+        // Fix review finding I6: dipindahkan ke sini (bukan hanya di
+        // mount()) supaya setiap jalur yang memuat ulang data
+        // (nextPage/previousPage/refresh/updateFilters/runCustomAction,
+        // bukan cuma render pertama) ikut memeriksa ulang apakah fitur
+        // masih aktif dan role masih diizinkan — reviewer membuktikan
+        // bahwa mencabut izin SETELAH mount() tidak menghentikan refresh()
+        // tetap memuat baris baru selama ensureAccessible() hanya berjalan
+        // sekali di mount().
+        $this->ensureAccessible();
+
         // Retrofit kritis (Task 8): resolveBase() diganti resolve() supaya file
         // override bank (penuh/kolom/query) di overrides/{modules,columns,queries}/
         // benar-benar dibaca dan berefek di jalur nyata ini — sebelumnya file

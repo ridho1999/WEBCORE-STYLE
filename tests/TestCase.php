@@ -806,6 +806,41 @@ abstract class TestCase extends Orchestra
             $table->unsignedInteger('billing_status_id')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "hunian_transaksi" (2026-12-24) ===
+        // Padanan dari hunian_transaksi di project lama -- tabel laporan yang
+        // sudah didenormalisasi sendiri (branch_code/rusun_name/petugas_name/
+        // dst langsung tersimpan di baris transaksi, bukan lewat join ke
+        // reff/merchant seperti grup lain di tier ini). status berupa string
+        // ('SUCCESS'/'PENDING'/'FAILED'), bukan transaction_status_id integer.
+        // Join ke merchant di project lama (BaseLaporanBillingHunianReport)
+        // dikonfirmasi hanya dipakai untuk AdminScope (otorisasi baris, bukan
+        // ditampilkan) -- tidak diporting, konsisten dengan prinsip
+        // "drop presentation/access-control joins" di tier ini.
+        Schema::create('hunian_transaksi', function (Blueprint $table) {
+            $table->id();
+            $table->dateTime('transaction_at');
+            $table->string('branch_code')->nullable();
+            $table->string('branch_name')->nullable();
+            $table->string('merchant_id')->nullable();
+            $table->string('kabupaten_code')->nullable();
+            $table->string('rusun_name')->nullable();
+            $table->string('tid')->nullable();
+            $table->string('tid_qris')->nullable();
+            $table->string('terminal_brand')->nullable();
+            $table->string('payment_method')->nullable();
+            $table->string('transaction_category')->nullable();
+            $table->decimal('amount_tagihan_baru', 15, 2)->default(0);
+            $table->decimal('total_amount', 15, 2)->default(0);
+            $table->unsignedBigInteger('petugas_id')->nullable();
+            $table->string('petugas_name')->nullable();
+            $table->string('penghuni_name')->nullable();
+            $table->string('unit_no')->nullable();
+            $table->string('reference_no')->nullable();
+            $table->string('catatan')->nullable();
+            $table->string('status')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

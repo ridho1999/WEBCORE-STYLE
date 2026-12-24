@@ -891,6 +891,39 @@ abstract class TestCase extends Orchestra
             $table->decimal('harga', 15, 2)->default(0);
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "pos_reward" (2026-12-24) ===
+        // Padanan dari pos_reward (header per-bulan per-merchant) dan
+        // pos_reward_detail (baris reward per kasir/parent) di project lama --
+        // dipakai bersama oleh LaporanPumReport (reward_type_id=1, "PUM" level
+        // merchant) dan LaporanPumPosCaReport (reward_type_id=2, "PUM POSCa"
+        // level kasir). reward_percentage disimpan sebagai pecahan (0.0125 =
+        // 1.25%), dikonversi ke persen (*100) saat query, mengikuti legacy.
+        Schema::create('pos_reward', function (Blueprint $table) {
+            $table->id();
+            $table->string('mid')->nullable();
+            $table->date('date')->nullable();
+            $table->string('note')->nullable();
+            $table->boolean('is_closed')->default(false);
+            $table->boolean('is_paid')->default(false);
+            $table->unsignedInteger('reward_type_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('pos_reward_detail', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('pos_reward_id')->nullable();
+            $table->unsignedBigInteger('cashier_id')->nullable();
+            $table->string('name')->nullable();
+            $table->string('account_number')->nullable();
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('amount_accumulation', 15, 2)->default(0);
+            $table->decimal('reward_percentage', 8, 4)->default(0);
+            $table->decimal('reward_amount', 15, 2)->default(0);
+            $table->decimal('tax_amount', 15, 2)->default(0);
+            $table->decimal('nett_reward', 15, 2)->default(0);
+            $table->boolean('is_parent')->default(false);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

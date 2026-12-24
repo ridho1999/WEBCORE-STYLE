@@ -75,6 +75,9 @@ use CoreBank\Master\Modules\Base\BillingHunianReportModule;
 use CoreBank\Master\Modules\Base\BillingHunianSummaryModule;
 use CoreBank\Master\Modules\Base\TiketReportModule;
 use CoreBank\Master\Modules\Base\TiketSummaryModule;
+use CoreBank\Master\Modules\Base\PumReportModule;
+use CoreBank\Master\Modules\Base\PumPosCaReportModule;
+use CoreBank\Master\Modules\Base\PumPoscaSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -174,6 +177,9 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('summary_billing_hunian', BillingHunianSummaryModule::class);
             $registry->register('laporan_tiket', TiketReportModule::class);
             $registry->register('summary_tiket', TiketSummaryModule::class);
+            $registry->register('laporan_pum', PumReportModule::class);
+            $registry->register('laporan_pum_posca', PumPosCaReportModule::class);
+            $registry->register('summary_pum_posca', PumPoscaSummaryModule::class);
 
             return $registry;
         });

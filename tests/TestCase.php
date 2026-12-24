@@ -466,6 +466,29 @@ abstract class TestCase extends Orchestra
             $table->unsignedInteger('payment_type_id')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "pin_transaction" (2026-12-24) ===
+        // Padanan dari pin_transaction di project lama — dipakai LaporanPinpadReport
+        // dan LaporanPinpadV2Report (dua laporan terdaftar terpisah di project lama
+        // dengan query & kolom yang identik persis -- dikonfirmasi dengan membaca
+        // kedua Base class dan kedua Source MASTER secara penuh -- dipertahankan
+        // sebagai dua modul terpisah, bukan digabung, supaya varian per-tenant di
+        // masa depan tetap bisa berbeda seperti project lama). id auto-increment
+        // ditambahkan supaya CursorPaginator tetap bekerja.
+        Schema::create('pin_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->dateTime('transaction_time');
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->string('card_type')->nullable();
+            $table->string('card_no')->nullable();
+            $table->string('rrn')->nullable();
+            $table->string('trace_no')->nullable();
+            $table->string('service_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

@@ -32,6 +32,8 @@ class DeviceModuleTest extends TestCase
 
     public function test_unlink_device_action_clears_merchant_mid(): void
     {
+        $this->activateDeviceFeature();
+        $this->allowCustomActionPermission('demo', 'admin', 'device');
         $this->allowCustomActionPermission('demo', 'admin', 'device.unlink_device');
         $device = Device::create(['serial_number' => 'SN010', 'imei' => 'IMEI010', 'merchant_mid' => 'MID010']);
 
@@ -42,6 +44,8 @@ class DeviceModuleTest extends TestCase
 
     public function test_unlink_device_action_is_idempotent_when_already_unlinked(): void
     {
+        $this->activateDeviceFeature();
+        $this->allowCustomActionPermission('demo', 'admin', 'device');
         $this->allowCustomActionPermission('demo', 'admin', 'device.unlink_device');
         $device = Device::create(['serial_number' => 'SN011', 'imei' => 'IMEI011']);
 
@@ -66,10 +70,29 @@ class DeviceModuleTest extends TestCase
     /**
      * Pola sama persis dengan setUp() di MerchantModuleContractTest — insert
      * langsung ke menu_permissions, bukan lewat helper (tidak ada helper
-     * seperti itu di codebase ini). CustomActionService::run() hanya
+     * seperti itu di codebase ini). CustomActionService::run() SENDIRI hanya
      * memeriksa MenuPermissionService::canAccess() untuk permission aksi
-     * custom-nya sendiri, tidak pernah memeriksa tenant_feature_flags.
+     * custom-nya sendiri ('device.unlink_device'), tidak pernah memeriksa
+     * tenant_feature_flags.
+     *
+     * TAPI handler 'unlink_device' (DeviceModule::customActions()) memanggil
+     * CrudActionService::update(), yang punya ensureAccessible()-nya SENDIRI
+     * (feature flag device AKTIF + permission module_key='device', bukan
+     * 'device.unlink_device') — gagal lewat ModuleAccessDeniedException kalau
+     * baris-baris ini tidak ikut di-seed (bug yang ditemukan reviewer akhir,
+     * lihat ledger ruling I1).
      */
+    private function activateDeviceFeature(): void
+    {
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'device',
+            'active' => true,
+            'activated_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
     private function allowCustomActionPermission(string $bankCode, string $role, string $permission): void
     {
         DB::table('menu_permissions')->insert([

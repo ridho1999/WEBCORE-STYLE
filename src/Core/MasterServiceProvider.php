@@ -12,6 +12,7 @@ use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
 use CoreBank\Master\Http\Middleware\TrustProxies;
+use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -37,6 +38,11 @@ class MasterServiceProvider extends ServiceProvider
         $this->app->singleton(Registry::class, function () {
             $registry = new Registry();
             $registry->register('merchant', MerchantModule::class);
+            // Modul bisnis kedua (lihat plan 2026-12-24-master-second-business-module.md,
+            // Task 2) — didaftarkan di sini (bukan di Task 8 seperti ditulis plan) karena
+            // ModuleTable (Task 7) sudah butuh Registry::resolve('device', ...) bekerja,
+            // sebelum route produksi (Task 8) sempat dibuat. Lihat ledger ruling.
+            $registry->register('device', DeviceModule::class);
 
             return $registry;
         });

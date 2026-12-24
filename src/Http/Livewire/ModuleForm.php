@@ -95,11 +95,20 @@ class ModuleForm extends Component
     {
         $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
 
+        // Fix review finding I5: field yang dikosongkan lewat UI (misal
+        // Merchant MID, atau device_brand_id setelah fix I3 menambahkan
+        // opsi kosong) sebelumnya dikirim ke CrudActionService sebagai
+        // string kosong ('') apa adanya, bukan null — tidak konsisten
+        // dengan handler unlink_device yang sudah benar memakai null
+        // (lihat DeviceModule::customActions()), dan berpotensi gagal di
+        // kolom integer (device_brand_id) di bawah mode strict MySQL.
+        $values = $this->normalizeEmptyStringsToNull($this->values);
+
         try {
             if ($this->editingId === null) {
-                app(CrudActionService::class)->create($module, $this->values, $this->bankCode, $this->role);
+                app(CrudActionService::class)->create($module, $values, $this->bankCode, $this->role);
             } else {
-                app(CrudActionService::class)->update($module, $this->editingId, $this->values, $this->bankCode, $this->role);
+                app(CrudActionService::class)->update($module, $this->editingId, $values, $this->bankCode, $this->role);
             }
         } catch (ModuleValidationException $e) {
             // Fix review finding I2: addError() sebelumnya dipanggil dengan
@@ -130,5 +139,14 @@ class ModuleForm extends Component
         return view('master::livewire.module-form', [
             'formFields' => $module->formFields(),
         ]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @return array<string, mixed>
+     */
+    private function normalizeEmptyStringsToNull(array $values): array
+    {
+        return array_map(static fn ($value) => $value === '' ? null : $value, $values);
     }
 }

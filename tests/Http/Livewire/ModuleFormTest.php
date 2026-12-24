@@ -102,6 +102,23 @@ class ModuleFormTest extends TestCase
         $this->assertMatchesRegularExpression('/<select[^>]*wire:model="values\.device_brand_id"[^>]*>\s*<option value="">/', $html);
     }
 
+    /**
+     * Fix review finding I5: field yang dikosongkan lewat UI harus tersimpan
+     * sebagai NULL, bukan string kosong ('') — konsisten dengan handler
+     * unlink_device yang sudah memakai null (DeviceModule::customActions()).
+     */
+    public function test_clearing_an_optional_field_stores_null_not_an_empty_string(): void
+    {
+        $device = Device::create(['serial_number' => 'SN203', 'imei' => 'IMEI203', 'merchant_mid' => 'MID203']);
+
+        Livewire::test(ModuleForm::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('openEdit', $device->id, $device->toArray())
+            ->set('values.merchant_mid', '')
+            ->call('save');
+
+        $this->assertNull($device->fresh()->merchant_mid);
+    }
+
     public function test_successful_save_dispatches_module_table_refresh(): void
     {
         Livewire::test(ModuleForm::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])

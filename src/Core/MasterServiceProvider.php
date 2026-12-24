@@ -80,6 +80,7 @@ use CoreBank\Master\Modules\Base\PumPosCaReportModule;
 use CoreBank\Master\Modules\Base\PumPoscaSummaryModule;
 use CoreBank\Master\Modules\Base\SamsatReportModule;
 use CoreBank\Master\Modules\Base\SamsatSummaryModule;
+use CoreBank\Master\Modules\Base\RekapSummaryModule;
 use CoreBank\Master\Modules\Base\StatusTrxReportModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -186,6 +187,7 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_samsat', SamsatReportModule::class);
             $registry->register('summary_samsat', SamsatSummaryModule::class);
             $registry->register('laporan_status_trx', StatusTrxReportModule::class);
+            $registry->register('summary_rekap', RekapSummaryModule::class);
 
             return $registry;
         });

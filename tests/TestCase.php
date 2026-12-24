@@ -489,6 +489,42 @@ abstract class TestCase extends Orchestra
             $table->unsignedInteger('transaction_status_id')->default(0);
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "purchase_transaction" (2026-12-24) ===
+        // Padanan dari purchase_transaction di project lama -- dipakai
+        // LaporanFeebasedAgentReport dan LaporanPurchaseReport. Join ke
+        // `users`/`responsecode` (deskripsi kode respons) dan `reff_brand` di
+        // project lama murni presentasi/tidak pernah benar-benar dipakai di
+        // kolom output (reff_brand di-join tapi kolomnya tidak pernah di-select;
+        // nama brand dihitung dari device_brand_id vs config_map 'id_brand_mobile',
+        // pola yang sama dengan modul lain) -- tidak dibawa ke sini.
+        Schema::create('purchase_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->dateTime('transaction_time');
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->string('service_id')->nullable();
+            // product_group_id -- dipakai LaporanFeebasedAgentReport untuk filter
+            // whitelist produk fee-based (TSELPRE/DTSEL/XLPRE/PLNPRA, konstanta
+            // bisnis dari project lama) dan LaporanPurchaseReport untuk nama grup
+            // produk (join ke product_group).
+            $table->string('product_group_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('fee', 15, 2)->default(0);
+            // nett_mdr/fee_agent -- hasil bagi fee MDR antara bank (NTT) dan agen,
+            // sudah dihitung & disimpan di level transaksi oleh project lama
+            // (bukan dihitung ulang di laporan), dipertahankan apa adanya.
+            $table->decimal('nett_mdr', 15, 2)->default(0);
+            $table->decimal('fee_agent', 15, 2)->default(0);
+            $table->string('card_no')->nullable();
+            $table->string('account_number')->nullable();
+            $table->string('phone_no')->nullable();
+            $table->string('no_resi')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

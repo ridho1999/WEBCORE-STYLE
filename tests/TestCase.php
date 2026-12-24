@@ -61,6 +61,28 @@ abstract class TestCase extends Orchestra
             $table->timestamps();
             $table->softDeletes();
         });
+
+        // Fixture untuk DeviceModule (modul bisnis kedua) — sama seperti merchants
+        // di atas, devices/device_brands adalah tabel milik skema bank yang sudah
+        // ADA, bukan dibuat dari nol oleh package ini (lihat Global Constraints di
+        // plan 2026-12-24-master-second-business-module.md): hanya fixture test
+        // di sini, tidak ada file migration produksi untuk kedua tabel ini.
+        Schema::create('device_brands', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->timestamps();
+        });
+
+        Schema::create('devices', function (Blueprint $table) {
+            $table->id();
+            $table->string('serial_number')->unique();
+            $table->string('imei')->unique();
+            $table->foreignId('device_brand_id')->nullable();
+            $table->string('model')->nullable();
+            $table->string('terminal_id')->nullable();
+            $table->string('merchant_mid')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 9): route TEST-ONLY — package master SENGAJA tidak mendaftarkan

@@ -186,6 +186,47 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
+
+        // Batch C: katalog standalone yang lebih kaya (bukan hanya
+        // nama+satu kolom), tapi tetap tanpa FK ke modul lain.
+        Schema::create('park_membership_period', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedInteger('period_count')->unique();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('merchant_category', function (Blueprint $table) {
+            $table->id();
+            $table->string('category_code')->unique();
+            $table->string('category_nm');
+            $table->decimal('category_mdr', 5, 2);
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('product', function (Blueprint $table) {
+            $table->id();
+            $table->string('product_name')->unique();
+            $table->decimal('product_nominal', 12, 2);
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_instansi_receiver', function (Blueprint $table) {
+            $table->id();
+            $table->string('instansi_receiver_name')->unique();
+            $table->string('account_receiver')->nullable();
+            $table->string('account_no')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('reff_reason_billing', function (Blueprint $table) {
+            $table->id();
+            $table->string('reason_waiver')->unique();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

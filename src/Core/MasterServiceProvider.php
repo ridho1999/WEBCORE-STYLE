@@ -73,6 +73,8 @@ use CoreBank\Master\Modules\Base\BillingSampahReportModule;
 use CoreBank\Master\Modules\Base\SampahSummaryModule;
 use CoreBank\Master\Modules\Base\BillingHunianReportModule;
 use CoreBank\Master\Modules\Base\BillingHunianSummaryModule;
+use CoreBank\Master\Modules\Base\TiketReportModule;
+use CoreBank\Master\Modules\Base\TiketSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -170,6 +172,8 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('summary_sampah', SampahSummaryModule::class);
             $registry->register('laporan_billing_hunian', BillingHunianReportModule::class);
             $registry->register('summary_billing_hunian', BillingHunianSummaryModule::class);
+            $registry->register('laporan_tiket', TiketReportModule::class);
+            $registry->register('summary_tiket', TiketSummaryModule::class);
 
             return $registry;
         });

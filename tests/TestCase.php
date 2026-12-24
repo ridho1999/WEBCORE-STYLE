@@ -841,6 +841,56 @@ abstract class TestCase extends Orchestra
             $table->string('status')->nullable();
             $table->timestamps();
         });
+
+        // === Tier Report & Summary — grup "ticket_transaction" (2026-12-24) ===
+        // Padanan dari ticket_transaction/ticket_transaction_detail di project
+        // lama -- laporan penjualan tiket (wisata/parkir dsb), dengan kategori
+        // (reff_ticket) dan tipe tiket (reff_ticket_type) lewat tabel pivot
+        // merchant_ticket_type. Legacy BaseLaporanTiketReport mengalias
+        // rt.keterangan dan rtt.keterangan sama-sama sebagai "keterangan" (bug
+        // duplikat kolom PHP yang sama seperti LaporanRetribusiHewanReport di
+        // grup 8), tapi subclass MASTER (LaporanTiketReport::query())
+        // menimpanya lewat addSelect() dengan dua key berbeda (ticket_cat,
+        // ticket_type) -- jadi diporting langsung sebagai dua key terpisah
+        // tanpa perlu reproduksi bug tersebut.
+        Schema::create('reff_ticket', function (Blueprint $table) {
+            $table->unsignedBigInteger('ticket_id')->primary();
+            $table->string('keterangan');
+            $table->timestamps();
+        });
+        Schema::create('reff_ticket_type', function (Blueprint $table) {
+            $table->unsignedBigInteger('ticket_type_id')->primary();
+            $table->string('keterangan');
+            $table->timestamps();
+        });
+        Schema::create('merchant_ticket_type', function (Blueprint $table) {
+            $table->id('mttid');
+            $table->unsignedBigInteger('ticket_id')->nullable();
+            $table->unsignedBigInteger('ticket_type_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('ticket_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->string('card_no')->nullable();
+            $table->string('user_uid')->nullable();
+            $table->string('no_resi')->nullable();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->dateTime('transaction_time');
+            $table->timestamps();
+        });
+        Schema::create('ticket_transaction_detail', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable();
+            $table->unsignedBigInteger('mttid')->nullable();
+            $table->decimal('qty', 10, 2)->default(0);
+            $table->decimal('harga', 15, 2)->default(0);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

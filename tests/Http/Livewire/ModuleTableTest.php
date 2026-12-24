@@ -339,4 +339,27 @@ class ModuleTableTest extends TestCase
         Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'teller'])
             ->call('runCustomAction', 'unlink_device', $device->id);
     }
+
+    /**
+     * Regresi (ledger ruling, temuan reviewer akhir C4): sebelum fix, markup
+     * tombol Edit adalah "$dispatch('module-form:open-edit', id: 1, row:
+     * {...})" — TANPA kurung kurawal pembungkus di sekitar argumen kedua,
+     * JavaScript tidak valid (missing ")" after argument list), jadi tombol
+     * Edit di browser nyata tidak pernah bisa diklik sama sekali walau test
+     * lain yang memanggil openEdit() langsung tetap lulus. Test ini memeriksa
+     * markup yang DIRENDER, bukan hanya method-nya.
+     */
+    public function test_edit_button_dispatches_a_syntactically_valid_object_literal(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        Device::create(['serial_number' => 'SN309', 'imei' => 'IMEI309']);
+
+        $html = Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])->html();
+
+        $this->assertMatchesRegularExpression(
+            "/\\\$dispatch\\('module-form:open-edit',\\s*\\{.*?\\}\\s*\\)/s",
+            $html,
+        );
+    }
 }

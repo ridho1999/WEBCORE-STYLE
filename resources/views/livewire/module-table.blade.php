@@ -25,7 +25,7 @@
                     <td class="px-4 py-2 text-sm text-gray-800">
                         <div class="flex items-center gap-2">
                             @if ($actions['update'] ?? false)
-                                <button type="button" wire:click="$dispatch('module-form:open-edit', {{ 'id: ' . json_encode($row['id']) . ', row: ' . json_encode($row) }})" class="text-blue-600">
+                                <button type="button" wire:click="$dispatch('module-form:open-edit', { id: @js($row['id']), row: @js($row) })" class="text-blue-600">
                                     Edit
                                 </button>
                             @endif

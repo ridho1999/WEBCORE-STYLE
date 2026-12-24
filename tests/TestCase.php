@@ -66,6 +66,13 @@ abstract class TestCase extends Orchestra
             // Nullable, aditif, tidak mengubah perilaku modul Merchant yang sudah ada.
             $table->unsignedBigInteger('cabang_id')->nullable();
             $table->string('nmid')->nullable();
+            // Retrofit (grup transfer_transaction, 2026-12-24): kota_id dan
+            // business_type_id dipakai beberapa laporan (SummaryPenjualanSummary,
+            // LaporanFeebasedMdrReport dkk) -- nullable, aditif, FK logis ke
+            // reff_kota.id / reff_business_type.id (tanpa constraint eksplisit,
+            // sama seperti cabang_id, karena urutan definisi tabel di bawah).
+            $table->unsignedBigInteger('kota_id')->nullable();
+            $table->unsignedBigInteger('business_type_id')->nullable();
             $table->timestamps();
             $table->softDeletes();
         });
@@ -380,6 +387,11 @@ abstract class TestCase extends Orchestra
             $table->unsignedInteger('transaction_status_id')->default(0);
             $table->decimal('amount', 15, 2)->default(0);
             $table->decimal('fee', 15, 2)->default(0);
+            // Retrofit (grup transfer_transaction, 2026-12-24): cardholder_name
+            // dipakai LaporanSaleReport/LaporanSamsatV2Report lewat join ke
+            // transaction.transaction_id (data pemegang kartu dari switching,
+            // bukan dari transfer_transaction itu sendiri).
+            $table->string('cardholder_name')->nullable();
             $table->timestamps();
         });
 
@@ -412,6 +424,48 @@ abstract class TestCase extends Orchestra
                 $table->timestamps();
             });
         }
+
+        // === Tier Report & Summary — grup "transfer_transaction" (2026-12-24) ===
+        // Katalog bank tujuan transfer.
+        Schema::create('reff_bank', function (Blueprint $table) {
+            $table->string('bank_code')->primary();
+            $table->string('bank_name');
+            $table->timestamps();
+        });
+
+        // Padanan bersih dari transfer_transaction di project lama — dipakai
+        // LaporanFeebasedMdrReport, LaporanSaleReport, LaporanSamsatV2Report,
+        // LaporanTransferReport, SummaryFeeBasedMdrSummary, SummaryMerchantSummary,
+        // SummaryPenjualanSummary. id auto-increment ditambahkan (sama seperti
+        // `transaction`) supaya CursorPaginator tetap bekerja.
+        Schema::create('transfer_transaction', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->unique();
+            $table->unsignedBigInteger('device_id')->nullable();
+            $table->dateTime('transaction_time');
+            $table->string('user_uid')->nullable();
+            $table->string('mid')->nullable();
+            $table->string('tid')->nullable();
+            $table->string('service_id')->nullable();
+            $table->unsignedInteger('transaction_status_id')->default(0);
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('fee', 15, 2)->default(0);
+            $table->string('card_no')->nullable();
+            // bit48 -- data mentah switching (dipakai hanya untuk cek pola
+            // LIKE '%qris_ntt%' pada perhitungan fee QRIS), bukan nilai yang
+            // pernah ditampilkan apa adanya.
+            $table->string('bit48')->nullable();
+            $table->string('bank_code')->nullable();
+            $table->string('dest_acct_no')->nullable();
+            $table->string('dest_name')->nullable();
+            $table->string('account_number')->nullable();
+            $table->string('rc_sw')->nullable();
+            // payment_type_id -- dipakai SummaryPenjualanSummary untuk membedakan
+            // tunai(1)/debit(2)/kredit(3)/qris(4); makna tiap kode persis seperti
+            // di project lama, tidak ditebak ulang.
+            $table->unsignedInteger('payment_type_id')->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

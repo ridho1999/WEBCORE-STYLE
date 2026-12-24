@@ -27,6 +27,14 @@ class Registry
         return isset($this->modules[$key]);
     }
 
+    /**
+     * @return array<int, string>
+     */
+    public function keys(): array
+    {
+        return array_keys($this->modules);
+    }
+
     public function isAccessible(string $key, FeatureGate $gate): bool
     {
         return $this->has($key) && $gate->isActive($key);

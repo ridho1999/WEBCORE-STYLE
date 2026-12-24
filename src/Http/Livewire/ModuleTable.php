@@ -5,21 +5,37 @@ namespace CoreBank\Master\Http\Livewire;
 use CoreBank\Master\Modules\Contracts\ModuleContract;
 use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Modules\FeatureGate;
+use CoreBank\Master\Modules\Filters\FilterTypeRegistry;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Pagination\CursorPaginator;
 use CoreBank\Master\Services\AuditService;
+use CoreBank\Master\Services\CustomActionService;
 use CoreBank\Master\Services\MenuPermissionService;
 use CoreBank\Master\Services\SensitiveDataService;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\View\View;
+use Livewire\Attributes\Locked;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 class ModuleTable extends Component
 {
+    // Terkunci (temuan reviewer akhir C3): tanpa #[Locked], properti publik
+    // ini bisa ditimpa klien lewat payload "updates" pada request Livewire
+    // mana pun (bukan hanya saat mount()) — role='admin' yang dikirim
+    // langsung lewat payload itu terbukti BISA melewati pengecekan izin
+    // customAction (lihat ledger ruling), melanggar Global Constraint
+    // "bankCode/role HARUS diturunkan server-side ... tidak pernah dari
+    // input ... yang dikontrol klien". #[Locked] membuat Livewire menolak
+    // setiap percobaan menimpa properti ini dari sisi klien.
+    #[Locked]
     public string $moduleKey;
 
+    #[Locked]
     public string $bankCode;
 
+    #[Locked]
     public string $role;
 
     /**
@@ -45,6 +61,12 @@ class ModuleTable extends Component
      */
     public array $priorCursors = [];
 
+    /**
+     * key=>value aktif dari ModuleFilterBar (Task 6), diterapkan ke
+     * baseQuery() di loadPage() sebelum paginasi.
+     */
+    public array $activeFilters = [];
+
     public function mount(string $moduleKey, string $bankCode, string $role): void
     {
         $this->moduleKey = $moduleKey;
@@ -53,15 +75,15 @@ class ModuleTable extends Component
         $this->cursor = null;
         $this->priorCursors = [];
 
-        // Retrofit (Task 12): middleware route (module.feature/module.permission)
-        // hanya membungkus request HTTP PERTAMA yang merender halaman. Interaksi
-        // Livewire berikutnya (nextPage/previousPage, nanti form/filter/aksi) lewat
-        // endpoint internal Livewire, BUKAN lewat route yang dibungkus middleware
-        // itu — kalau ModuleTable tidak memeriksa ulang sendiri di sini, fitur
-        // nonaktif/role tanpa izin tetap bisa terus memuat data lewat komponen yang
-        // sudah ter-mount di browser.
-        $this->ensureAccessible();
-
+        // Retrofit (Task 12), diperluas oleh fix review finding I6:
+        // middleware route (module.feature/module.permission) hanya
+        // membungkus request HTTP PERTAMA yang merender halaman. Interaksi
+        // Livewire berikutnya (nextPage/previousPage/refresh/updateFilters)
+        // lewat endpoint internal Livewire, BUKAN lewat route yang
+        // dibungkus middleware itu — ensureAccessible() dipanggil DI DALAM
+        // loadPage() (bukan hanya di sini, di mount()) persis supaya
+        // pencabutan fitur/izin SETELAH mount() juga berlaku di setiap
+        // jalur yang memuat ulang data, bukan cuma render pertama.
         $this->loadPage($this->cursor);
     }
 
@@ -120,14 +142,71 @@ class ModuleTable extends Component
         $this->loadPage($this->cursor);
     }
 
+    #[On('module-table:filters-updated')]
+    public function updateFilters(array $filters): void
+    {
+        // Fix review finding I4 (lapis pertahanan kedua): ModuleFilterBar
+        // kini sudah membuang nilai kosong sebelum dispatch, tapi
+        // "module-table:filters-updated" adalah event Livewire biasa —
+        // apa pun bisa men-dispatch-nya, bukan cuma ModuleFilterBar. Dibuang
+        // lagi di sini supaya ModuleTable tidak pernah menjalankan
+        // whereBetween($col, ['', '']) atau where($col, '') dari sumber
+        // mana pun.
+        $this->activeFilters = $this->stripEmptyFilterValues($filters);
+        $this->cursor = null;
+        $this->priorCursors = [];
+        $this->loadPage(null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    private function stripEmptyFilterValues(array $filters): array
+    {
+        return array_filter($filters, static function ($value) {
+            if (is_array($value)) {
+                return array_filter($value, static fn ($v) => $v !== '' && $v !== null) !== [];
+            }
+
+            return $value !== '' && $value !== null;
+        });
+    }
+
+    #[On('module-table:refresh')]
+    public function refresh(): void
+    {
+        $this->loadPage($this->cursor);
+    }
+
+    public function runCustomAction(string $actionKey, int|string $id): void
+    {
+        $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
+
+        app(CustomActionService::class)->run($module, $actionKey, $id, $this->bankCode, $this->role);
+
+        $this->loadPage($this->cursor);
+    }
+
     protected function loadPage(?int $cursor): void
     {
+        // Fix review finding I6: dipindahkan ke sini (bukan hanya di
+        // mount()) supaya setiap jalur yang memuat ulang data
+        // (nextPage/previousPage/refresh/updateFilters/runCustomAction,
+        // bukan cuma render pertama) ikut memeriksa ulang apakah fitur
+        // masih aktif dan role masih diizinkan — reviewer membuktikan
+        // bahwa mencabut izin SETELAH mount() tidak menghentikan refresh()
+        // tetap memuat baris baru selama ensureAccessible() hanya berjalan
+        // sekali di mount().
+        $this->ensureAccessible();
+
         // Retrofit kritis (Task 8): resolveBase() diganti resolve() supaya file
         // override bank (penuh/kolom/query) di overrides/{modules,columns,queries}/
         // benar-benar dibaca dan berefek di jalur nyata ini — sebelumnya file
         // override tidak pernah dibaca sama sekali lewat ModuleTable.
         $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
-        $page = app(CursorPaginator::class)->paginate($module->baseQuery(), $cursor, 25);
+        $query = $this->applyActiveFilters($module);
+        $page = app(CursorPaginator::class)->paginate($query, $cursor, 25);
 
         $rows = array_map(
             static fn ($row) => $row->toArray(),
@@ -142,6 +221,27 @@ class ModuleTable extends Component
         // loadPage() ini) supaya tidak ada jalur navigasi yang luput.
         $this->rows = $this->maskSensitiveRows($rows, $module);
         $this->hasMore = $page->hasMore();
+    }
+
+    private function applyActiveFilters(ModuleContract $module): Builder
+    {
+        $query = $module->baseQuery();
+
+        if (empty($this->activeFilters)) {
+            return $query;
+        }
+
+        $filterDefs = array_column($module->filters(), 'type', 'key');
+
+        foreach ($this->activeFilters as $key => $value) {
+            if (! isset($filterDefs[$key])) {
+                continue;
+            }
+
+            $query = app(FilterTypeRegistry::class)->applierFor($filterDefs[$key])->apply($query, $key, $value);
+        }
+
+        return $query;
     }
 
     private function maskSensitiveRows(array $rows, ModuleContract $module): array
@@ -169,6 +269,16 @@ class ModuleTable extends Component
 
         return view('master::livewire.module-table', [
             'columns' => $module->columns(),
+            'actions' => $module->actions(),
+            // Hanya custom action yang izinnya SENDIRI (definition['permission'])
+            // dipunyai bankCode/role saat ini yang dirender sebagai tombol —
+            // defense in depth: CustomActionService::run() (dipanggil dari
+            // runCustomAction() di atas) memeriksa ulang izin yang sama
+            // server-side terlepas dari apakah tombolnya pernah dirender.
+            'customActions' => array_filter(
+                $module->customActions(),
+                fn (array $def) => app(MenuPermissionService::class)->canAccess($this->bankCode, $this->role, $def['permission']),
+            ),
         ]);
     }
 }

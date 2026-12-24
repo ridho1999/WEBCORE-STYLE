@@ -12,6 +12,10 @@ use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
 use CoreBank\Master\Http\Middleware\TrustProxies;
+use CoreBank\Master\Http\Livewire\ModuleFilterBar;
+use CoreBank\Master\Http\Livewire\ModuleForm;
+use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -28,7 +32,9 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 class MasterServiceProvider extends ServiceProvider
 {
@@ -37,6 +43,11 @@ class MasterServiceProvider extends ServiceProvider
         $this->app->singleton(Registry::class, function () {
             $registry = new Registry();
             $registry->register('merchant', MerchantModule::class);
+            // Modul bisnis kedua (lihat plan 2026-12-24-master-second-business-module.md,
+            // Task 2) — didaftarkan di sini (bukan di Task 8 seperti ditulis plan) karena
+            // ModuleTable (Task 7) sudah butuh Registry::resolve('device', ...) bekerja,
+            // sebelum route produksi (Task 8) sempat dibuat. Lihat ledger ruling.
+            $registry->register('device', DeviceModule::class);
 
             return $registry;
         });
@@ -61,6 +72,20 @@ class MasterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Retrofit (Task 8, plan 2026-12-24) — RULING, menyimpang dari ruling
+        // Task 5/6/8 sebelumnya di ledger (yang memakai FQCN langsung di
+        // @livewire() karena tidak ada registrasi alias sama sekali): review
+        // akhir membuktikan FQCN hanya bekerja untuk render PERTAMA — setiap
+        // request Livewire berikutnya (update/aksi) mencari komponen lewat
+        // nama yang DIHASILKAN dari namespace package (bukan FQCN mentah),
+        // yang tidak cocok apa pun tanpa alias eksplisit, dan gagal dengan
+        // ComponentNotFoundException (muncul ke klien sebagai 419/token tidak
+        // valid). Livewire::component() di sini adalah satu-satunya tempat
+        // yang benar untuk alias ini — dipakai lagi di module-page.blade.php.
+        Livewire::component('master::livewire.module-table', ModuleTable::class);
+        Livewire::component('master::livewire.module-form', ModuleForm::class);
+        Livewire::component('master::livewire.module-filter-bar', ModuleFilterBar::class);
 
         // Hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
         // channel itu sendiri di config/logging.php miliknya — supaya
@@ -250,5 +275,39 @@ class MasterServiceProvider extends ServiceProvider
         // route yang memakai grup 'web' tanpa aplikasi bank perlu mengedit
         // apa pun) — mekanisme yang benar untuk middleware yang butuh sesi.
         $this->app[Kernel::class]->appendMiddlewareToGroup('web', EnforceSingleSession::class);
+
+        // Retrofit (Task 8, plan 2026-12-24): route produksi /modules/{key} yang
+        // sebelumnya SENGAJA tidak ada (lihat komentar lama di tests/TestCase.php,
+        // dihapus task ini) — satu route per key TERDAFTAR di Registry, bukan satu
+        // route wildcard {key}, karena middleware-alias Laravel ("module.feature:$key")
+        // adalah string statis yang di-bake saat REGISTRASI route, bukan disubstitusi
+        // dari segmen URL (lihat Keputusan Desain spec). bankCode/role diturunkan
+        // server-side di sini (BankConfig::code(), auth()->user()?->role), tidak
+        // pernah dari input route/query yang dikontrol klien.
+        foreach ($this->app->make(Registry::class)->keys() as $key) {
+            // Fix review finding C5: closure sebelumnya memanggil
+            // $this->app->make(...), yang secara implisit MENANGKAP $this
+            // (instance MasterServiceProvider ini) ke dalam closure.
+            // `php artisan route:cache` memanggil
+            // Laravel\SerializableClosure\SerializableClosure::unsigned()
+            // pada setiap closure route, yang mencoba men-serialize seluruh
+            // variabel yang ditangkap — termasuk $this, yang membawa
+            // $this->app (Container penuh), yang pada gilirannya memegang
+            // RouteCollection yang berisi closure route ini sendiri →
+            // referensi melingkar → "Maximum call stack size... Infinite
+            // recursion?" (dibuktikan nyata lewat
+            // SerializableClosure::unsigned($action) + serialize() sebelum
+            // fix ini). Helper global app() dipakai di sini justru supaya
+            // TIDAK ADA referensi ke $this sama sekali di dalam closure.
+            Route::middleware(['web', "module.feature:$key", "module.permission:$key"])
+                ->get("/modules/$key", function () use ($key) {
+                    return view('master::module-page', [
+                        'moduleKey' => $key,
+                        'bankCode' => app(BankConfig::class)->code(),
+                        'role' => auth()->user()?->role,
+                    ]);
+                })
+                ->name("master.modules.$key");
+        }
     }
 }

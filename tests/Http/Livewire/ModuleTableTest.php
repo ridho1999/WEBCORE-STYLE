@@ -3,6 +3,9 @@
 namespace CoreBank\Master\Tests\Http\Livewire;
 
 use CoreBank\Master\Http\Livewire\ModuleTable;
+use CoreBank\Master\Modules\Base\Models\Device;
+use CoreBank\Master\Modules\Base\Models\DeviceBrand;
+use CoreBank\Master\Modules\Exceptions\CustomActionNotAllowedException;
 use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Tests\TestCase;
 use Illuminate\Support\Facades\DB;
@@ -229,5 +232,173 @@ class ModuleTableTest extends TestCase
         $this->assertNotNull($row);
         $after = json_decode($row->after, true);
         $this->assertSame('permission_denied', $after['reason']);
+    }
+
+    /**
+     * Retrofit (Task 7): tidak ada helper activateFeature()/allowPermission()
+     * di codebase ini — insert langsung ke tenant_feature_flags/
+     * menu_permissions, pola sama persis dengan setUp() di atas untuk
+     * 'merchant'. Semua test di bawah ini pakai moduleKey='device', yang
+     * tidak di-seed oleh setUp() di atas.
+     */
+    private function activateDeviceFeature(): void
+    {
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'device',
+            'active' => true,
+            'activated_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function allowDevicePermission(string $role, string $permissionKey): void
+    {
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'demo',
+            'role' => $role,
+            'module_key' => $permissionKey,
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    public function test_filters_updated_event_narrows_the_list_and_resets_pagination(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        $brandA = DeviceBrand::create(['name' => 'A']);
+        $brandB = DeviceBrand::create(['name' => 'B']);
+        Device::create(['serial_number' => 'SN300', 'imei' => 'IMEI300', 'device_brand_id' => $brandA->id]);
+        Device::create(['serial_number' => 'SN301', 'imei' => 'IMEI301', 'device_brand_id' => $brandB->id]);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->dispatch('module-table:filters-updated', filters: ['device_brand_id' => $brandA->id])
+            ->assertSet('rows.0.serial_number', 'SN300')
+            ->assertCount('rows', 1);
+    }
+
+    public function test_clearing_filters_returns_to_the_unfiltered_list(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        $brandA = DeviceBrand::create(['name' => 'A']);
+        Device::create(['serial_number' => 'SN302', 'imei' => 'IMEI302', 'device_brand_id' => $brandA->id]);
+        Device::create(['serial_number' => 'SN303', 'imei' => 'IMEI303']);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->dispatch('module-table:filters-updated', filters: ['device_brand_id' => $brandA->id])
+            ->dispatch('module-table:filters-updated', filters: [])
+            ->assertCount('rows', 2);
+    }
+
+    /**
+     * Fix review finding I4 (lapis pertahanan kedua): "module-table:filters-updated"
+     * adalah event Livewire biasa — apa pun bisa men-dispatch-nya dengan
+     * nilai kosong, bukan cuma ModuleFilterBar (yang sudah membuangnya
+     * sendiri). ModuleTable harus tetap membuang nilai kosong di sisinya
+     * sendiri supaya tidak pernah menjalankan where('device_brand_id', '')
+     * — yang akan mengecualikan SEMUA baris, bukan "tidak memfilter".
+     */
+    public function test_filters_updated_event_with_an_empty_value_is_treated_as_no_filter_at_all(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        $brandA = DeviceBrand::create(['name' => 'A']);
+        Device::create(['serial_number' => 'SN304', 'imei' => 'IMEI304', 'device_brand_id' => $brandA->id]);
+        Device::create(['serial_number' => 'SN305', 'imei' => 'IMEI305']);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->dispatch('module-table:filters-updated', filters: ['device_brand_id' => ''])
+            ->assertCount('rows', 2);
+    }
+
+    /**
+     * Fix review finding I6: middleware route hanya membungkus request HTTP
+     * pertama (sama seperti catatan mount() di atas) — reviewer membuktikan
+     * bahwa mencabut izin SETELAH komponen ter-mount tidak menghentikan
+     * refresh() tetap memuat baris baru, karena ensureAccessible() hanya
+     * pernah dipanggil sekali di mount() sebelum fix ini.
+     */
+    public function test_refresh_after_permission_is_revoked_mid_session_is_denied(): void
+    {
+        $component = Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin']);
+
+        DB::table('menu_permissions')->where('bank_code', 'demo')->where('role', 'admin')->where('module_key', 'merchant')->delete();
+
+        $this->expectException(ModuleAccessDeniedException::class);
+
+        $component->call('refresh');
+    }
+
+    public function test_refresh_event_reloads_the_current_page(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        Device::create(['serial_number' => 'SN304', 'imei' => 'IMEI304']);
+
+        $component = Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin']);
+        Device::create(['serial_number' => 'SN305', 'imei' => 'IMEI305']);
+        $component->dispatch('module-table:refresh')->assertCount('rows', 2);
+    }
+
+    public function test_custom_action_runs_through_custom_action_service(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        $this->allowDevicePermission('admin', 'device.unlink_device');
+        $device = Device::create(['serial_number' => 'SN306', 'imei' => 'IMEI306', 'merchant_mid' => 'MID306']);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->call('runCustomAction', 'unlink_device', $device->id);
+
+        $this->assertNull($device->fresh()->merchant_mid);
+    }
+
+    public function test_custom_action_button_is_hidden_for_a_role_without_its_permission(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('teller', 'device');
+        // Sengaja TIDAK meng-allow 'device.unlink_device' untuk 'teller'.
+        Device::create(['serial_number' => 'SN307', 'imei' => 'IMEI307']);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'teller'])
+            ->assertViewHas('customActions', fn ($actions) => ! array_key_exists('unlink_device', $actions));
+    }
+
+    public function test_custom_action_is_still_rejected_server_side_even_if_called_directly_without_permission(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('teller', 'device');
+        $device = Device::create(['serial_number' => 'SN308', 'imei' => 'IMEI308']);
+
+        $this->expectException(CustomActionNotAllowedException::class);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'teller'])
+            ->call('runCustomAction', 'unlink_device', $device->id);
+    }
+
+    /**
+     * Regresi (ledger ruling, temuan reviewer akhir C4): sebelum fix, markup
+     * tombol Edit adalah "$dispatch('module-form:open-edit', id: 1, row:
+     * {...})" — TANPA kurung kurawal pembungkus di sekitar argumen kedua,
+     * JavaScript tidak valid (missing ")" after argument list), jadi tombol
+     * Edit di browser nyata tidak pernah bisa diklik sama sekali walau test
+     * lain yang memanggil openEdit() langsung tetap lulus. Test ini memeriksa
+     * markup yang DIRENDER, bukan hanya method-nya.
+     */
+    public function test_edit_button_dispatches_a_syntactically_valid_object_literal(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        Device::create(['serial_number' => 'SN309', 'imei' => 'IMEI309']);
+
+        $html = Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])->html();
+
+        $this->assertMatchesRegularExpression(
+            "/\\\$dispatch\\('module-form:open-edit',\\s*\\{.*?\\}\\s*\\)/s",
+            $html,
+        );
     }
 }

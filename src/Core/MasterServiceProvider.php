@@ -19,6 +19,7 @@ use CoreBank\Master\Modules\Base\BrandModule;
 use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Base\RoleModule;
+use CoreBank\Master\Modules\Base\UserModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -58,6 +59,9 @@ class MasterServiceProvider extends ServiceProvider
             // permission; menu_permissions/menu_privilege tetap satu-satunya
             // yang memberi hak akses.
             $registry->register('role', RoleModule::class);
+            // Modul bisnis kelima — akun staff bank; password ditangani oleh
+            // User::class sendiri (cast 'hashed'), bukan di sini.
+            $registry->register('user', UserModule::class);
 
             return $registry;
         });

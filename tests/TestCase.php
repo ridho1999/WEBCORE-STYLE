@@ -94,6 +94,20 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
+
+        // Fixture untuk UserModule (modul bisnis kelima) — padanan bersih dari
+        // users_admin di project lama. password disimpan sebagai hash (lihat
+        // cast 'hashed' di model User), bukan plaintext.
+        Schema::create('users', function (Blueprint $table) {
+            $table->id();
+            $table->string('username')->unique();
+            $table->string('email')->unique();
+            $table->string('full_name');
+            $table->foreignId('role_id')->nullable();
+            $table->string('password');
+            $table->string('status')->default('active');
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

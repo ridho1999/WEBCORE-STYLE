@@ -108,6 +108,44 @@ abstract class TestCase extends Orchestra
             $table->string('status')->default('active');
             $table->timestamps();
         });
+
+        // Batch katalog Ref sederhana (BusinessType, FeeBased, Reward,
+        // RewardTax, TransaksiParameter) — semua "nama + satu angka",
+        // persis pola device_brands/roles di atas.
+        Schema::create('reff_business_type', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->decimal('percentage', 5, 2);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_fee_based', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->decimal('percentage', 5, 2);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_reward_type', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->decimal('percentage', 5, 2);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_reward_tax', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->decimal('percentage', 5, 2);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_transaksi_parameter', function (Blueprint $table) {
+            $table->id();
+            $table->string('name_parameter')->unique();
+            $table->decimal('fee_parameter', 12, 2);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

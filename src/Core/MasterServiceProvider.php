@@ -20,6 +20,11 @@ use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Base\RoleModule;
 use CoreBank\Master\Modules\Base\UserModule;
+use CoreBank\Master\Modules\Base\BusinessTypeModule;
+use CoreBank\Master\Modules\Base\FeeBasedModule;
+use CoreBank\Master\Modules\Base\RewardModule;
+use CoreBank\Master\Modules\Base\RewardTaxModule;
+use CoreBank\Master\Modules\Base\TransaksiParameterModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -62,6 +67,13 @@ class MasterServiceProvider extends ServiceProvider
             // Modul bisnis kelima — akun staff bank; password ditangani oleh
             // User::class sendiri (cast 'hashed'), bukan di sini.
             $registry->register('user', UserModule::class);
+            // Batch katalog Ref sederhana (bukan hasil fork dari tabel
+            // merchant/device/user yang sudah ada modulnya sendiri).
+            $registry->register('business_type', BusinessTypeModule::class);
+            $registry->register('feebased', FeeBasedModule::class);
+            $registry->register('reward', RewardModule::class);
+            $registry->register('reward_tax', RewardTaxModule::class);
+            $registry->register('transaksi_parameter', TransaksiParameterModule::class);
 
             return $registry;
         });

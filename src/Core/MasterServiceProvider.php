@@ -59,6 +59,9 @@ use CoreBank\Master\Modules\Base\PurchaseReportModule;
 use CoreBank\Master\Modules\Base\MarketReportModule;
 use CoreBank\Master\Modules\Base\BillingMarketReportModule;
 use CoreBank\Master\Modules\Base\PasarSummaryModule;
+use CoreBank\Master\Modules\Base\ParkirReportModule;
+use CoreBank\Master\Modules\Base\ParkMembershipReportModule;
+use CoreBank\Master\Modules\Base\ParkirSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -142,6 +145,9 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_market', MarketReportModule::class);
             $registry->register('laporan_billing_market', BillingMarketReportModule::class);
             $registry->register('summary_pasar', PasarSummaryModule::class);
+            $registry->register('laporan_parkir', ParkirReportModule::class);
+            $registry->register('laporan_park_membership', ParkMembershipReportModule::class);
+            $registry->register('summary_parkir', ParkirSummaryModule::class);
 
             return $registry;
         });

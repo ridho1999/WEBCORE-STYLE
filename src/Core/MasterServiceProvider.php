@@ -12,6 +12,9 @@ use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
 use CoreBank\Master\Http\Middleware\EnforceSingleSession;
 use CoreBank\Master\Http\Middleware\TrustProxies;
+use CoreBank\Master\Http\Livewire\ModuleFilterBar;
+use CoreBank\Master\Http\Livewire\ModuleForm;
+use CoreBank\Master\Http\Livewire\ModuleTable;
 use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Registry;
@@ -31,6 +34,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Livewire;
 
 class MasterServiceProvider extends ServiceProvider
 {
@@ -68,6 +72,20 @@ class MasterServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../../resources/views', 'master');
+
+        // Retrofit (Task 8, plan 2026-12-24) — RULING, menyimpang dari ruling
+        // Task 5/6/8 sebelumnya di ledger (yang memakai FQCN langsung di
+        // @livewire() karena tidak ada registrasi alias sama sekali): review
+        // akhir membuktikan FQCN hanya bekerja untuk render PERTAMA — setiap
+        // request Livewire berikutnya (update/aksi) mencari komponen lewat
+        // nama yang DIHASILKAN dari namespace package (bukan FQCN mentah),
+        // yang tidak cocok apa pun tanpa alias eksplisit, dan gagal dengan
+        // ComponentNotFoundException (muncul ke klien sebagai 419/token tidak
+        // valid). Livewire::component() di sini adalah satu-satunya tempat
+        // yang benar untuk alias ini — dipakai lagi di module-page.blade.php.
+        Livewire::component('master::livewire.module-table', ModuleTable::class);
+        Livewire::component('master::livewire.module-form', ModuleForm::class);
+        Livewire::component('master::livewire.module-filter-bar', ModuleFilterBar::class);
 
         // Hanya isi default channel 'crash' kalau aplikasi bank belum mendefinisikan
         // channel itu sendiri di config/logging.php miliknya — supaya

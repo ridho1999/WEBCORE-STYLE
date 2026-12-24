@@ -42,6 +42,9 @@ use CoreBank\Master\Modules\Base\UptSamsatModule;
 use CoreBank\Master\Modules\Base\LimitLakupandaiModule;
 use CoreBank\Master\Modules\Base\AuditTrailModule;
 use CoreBank\Master\Modules\Base\TransactionReportModule;
+use CoreBank\Master\Modules\Base\RekapTrxReportModule;
+use CoreBank\Master\Modules\Base\LakupandaiSummaryModule;
+use CoreBank\Master\Modules\Base\PaymentReportModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -108,6 +111,9 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('limit_lakupandai', LimitLakupandaiModule::class);
             $registry->register('audit_trail', AuditTrailModule::class);
             $registry->register('laporan_transaction', TransactionReportModule::class);
+            $registry->register('laporan_rekap_trx', RekapTrxReportModule::class);
+            $registry->register('summary_lakupandai', LakupandaiSummaryModule::class);
+            $registry->register('laporan_payment', PaymentReportModule::class);
 
             return $registry;
         });

@@ -1010,6 +1010,106 @@ abstract class TestCase extends Orchestra
             $table->decimal('lon', 10, 6)->nullable();
             $table->timestamps();
         });
+
+        // === Subsistem rekonsiliasi dana Samsat (2026-12-25) ===
+        // Padanan dari SamsatFundRemittanceService/SamsatSlipDepositService
+        // di project lama -- dashboard distribusi dana pajak kendaraan (PKB,
+        // BBNKB, SWDKLLJ, Opsen, Admin STNK/TNKB) ke instansi penerima
+        // (Bapenda Provinsi, Bapenda per Kab/Kota, Jasa Raharja, Polda).
+        //
+        // devices.upt_samsat_id -- padanan device.upt_samsat_id, dipakai
+        // getDistribusiProvinsiData() untuk mengelompokkan omzet per UPT
+        // Samsat/kab-kota tempat transaksi dilakukan ("asal").
+        Schema::table('devices', function (Blueprint $table) {
+            $table->foreignId('upt_samsat_id')->nullable()->constrained('reff_upt_samsat');
+        });
+
+        // reff_instansi_receiver sudah ada (InstansiReceiverModule, tier Ref)
+        // -- retrofit kolom tambahan khusus subsistem Samsat: `group`
+        // mengklasifikasikan baris sebagai provinsi/jasaraharja/polda/kabkota,
+        // `kota_id` cuma relevan untuk grup kabkota (satu Bapenda per
+        // kab/kota). Source lama TIDAK punya kolom ini -- group disimpulkan
+        // dari instansi_receiver_id yang di-hardcode (15/16/17) dan kabkota
+        // dicocokkan lewat NORMALISASI NAMA ke reff_kota (lihat
+        // normalizeKotaName() di source lama, yang komentarnya sendiri
+        // mengakui ini "an id convention, not a constraint" dan rawan putus
+        // kalau baris di-rename/renumber). Di sini kerapuhan itu diperbaiki
+        // dengan kolom eksplisit -- bukan tebakan bisnis baru, melainkan
+        // perbaikan atas desain yang source lama sendiri tandai salah.
+        Schema::table('reff_instansi_receiver', function (Blueprint $table) {
+            $table->string('group')->nullable();
+            $table->foreignId('kota_id')->nullable()->constrained('reff_kota');
+        });
+
+        // users.instance_receiver_id -- mengunci sebuah akun ke SATU instansi
+        // penerima (dan karenanya SATU kab/kota untuk grup kabkota). Padanan
+        // users.instance_receiver_id di source lama. Berbeda dengan source
+        // lama (yang pakai role===1 vs role===100 sebagai kode angka untuk
+        // membedakan admin penuh vs akun ter-scope), proyek ini TIDAK punya
+        // kode role numerik semacam itu (roles di sini cuma label/deskripsi,
+        // mesin permission sesungguhnya tetap menu_permissions/role
+        // middleware yang sudah ada) -- jadi scoping di sini murni dari ADA
+        // TIDAKNYA instance_receiver_id: akun dengan kolom ini TERISI selalu
+        // ter-scope ke instansi itu (apa pun role-nya), akun dengan kolom ini
+        // KOSONG melihat semua instansi (asalkan menu_permissions mengizinkan
+        // akses modulnya) -- pemetaan yang lebih sederhana dari aturan bisnis
+        // yang sama, tanpa kode angka ajaib.
+        Schema::table('users', function (Blueprint $table) {
+            $table->foreignId('instance_receiver_id')->nullable()->constrained('reff_instansi_receiver');
+        });
+
+        // samsat_tax_transaction_detail (sttd) -- padanan 1:1 dari tabel sama
+        // di source lama: rincian komponen pajak kendaraan per transaksi yang
+        // TIDAK muat di tax_transaction (kolom samsat_* generik yang sudah
+        // ada dari grup laporan_samsat, grup 13). loket_kabupaten/opsen_kode
+        // (kode BPS mentah di source lama, dicocokkan manual lewat
+        // getKotaAxis()/getUptKotaAxis() yang berjalan di DUA ruang id
+        // paralel -- city_code vs city_id) di sini disatukan jadi
+        // loket_kota_id/opsen_kota_id, FK langsung ke reff_kota.id -- satu
+        // ruang id kanonik, konsisten dengan reff_upt_samsat.kota_id yang
+        // sudah ada. Setiap kolom moneter diporting apa adanya (nama & makna
+        // sudah jelas dari formula pajak, bukan hal yang aman ditebak/
+        // disederhanakan).
+        Schema::create('samsat_tax_transaction_detail', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_id')->nullable()->index();
+            $table->string('jenis_kendaraan_alias')->nullable();
+            $table->foreignId('loket_kota_id')->nullable()->constrained('reff_kota');
+            $table->foreignId('opsen_kota_id')->nullable()->constrained('reff_kota');
+            $table->decimal('pokok_bbnkb', 15, 2)->nullable();
+            $table->decimal('denda_bbnkb', 15, 2)->nullable();
+            $table->decimal('tunggakan_pokok_pkb', 15, 2)->nullable();
+            $table->decimal('tunggakan_pokok_bbnkb', 15, 2)->nullable();
+            $table->decimal('tunggakan_denda_bbnkb', 15, 2)->nullable();
+            $table->decimal('denda_sp3', 15, 2)->nullable();
+            $table->decimal('pokok_nilai_sp3', 15, 2)->nullable();
+            $table->decimal('tunggakan_pokok_sp3', 15, 2)->nullable();
+            $table->decimal('tunggakan_denda_sp3', 15, 2)->nullable();
+            $table->decimal('prorata', 15, 2)->nullable();
+            $table->decimal('discount_pokok_pkb', 15, 2)->nullable();
+            $table->decimal('discount_denda_pkb', 15, 2)->nullable();
+            $table->decimal('discount_tunggakan_pokok_pkb', 15, 2)->nullable();
+            $table->decimal('discount_tunggakan_denda_pkb', 15, 2)->nullable();
+            $table->decimal('discount_pokok_bbnkb', 15, 2)->nullable();
+            $table->decimal('discount_denda_bbnkb', 15, 2)->nullable();
+            $table->decimal('opsen_pokok_bbnkb', 15, 2)->nullable();
+            $table->decimal('opsen_denda_bbnkb', 15, 2)->nullable();
+            $table->decimal('opsen_tunggakan_pokok_bbnkb', 15, 2)->nullable();
+            $table->decimal('opsen_tunggakan_denda_bbnkb', 15, 2)->nullable();
+            $table->decimal('discount_pokok_swdkllj', 15, 2)->nullable();
+            $table->decimal('discount_denda_swdkllj', 15, 2)->nullable();
+            $table->decimal('discount_tunggakan_pokok_swdkllj', 15, 2)->nullable();
+            $table->decimal('discount_tunggakan_denda_swdkllj', 15, 2)->nullable();
+            $table->decimal('pokok_admstnk', 15, 2)->nullable();
+            $table->decimal('denda_admstnk', 15, 2)->nullable();
+            $table->decimal('pokok_admtnk', 15, 2)->nullable();
+            $table->decimal('denda_admtnk', 15, 2)->nullable();
+            $table->decimal('tunggakan_pokok_admstnk', 15, 2)->nullable();
+            $table->decimal('tunggakan_denda_admstnk', 15, 2)->nullable();
+            $table->decimal('tunggakan_pokok_admtnk', 15, 2)->nullable();
+            $table->decimal('tunggakan_denda_admtnk', 15, 2)->nullable();
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

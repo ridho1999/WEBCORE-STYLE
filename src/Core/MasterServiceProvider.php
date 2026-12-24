@@ -285,11 +285,25 @@ class MasterServiceProvider extends ServiceProvider
         // server-side di sini (BankConfig::code(), auth()->user()?->role), tidak
         // pernah dari input route/query yang dikontrol klien.
         foreach ($this->app->make(Registry::class)->keys() as $key) {
+            // Fix review finding C5: closure sebelumnya memanggil
+            // $this->app->make(...), yang secara implisit MENANGKAP $this
+            // (instance MasterServiceProvider ini) ke dalam closure.
+            // `php artisan route:cache` memanggil
+            // Laravel\SerializableClosure\SerializableClosure::unsigned()
+            // pada setiap closure route, yang mencoba men-serialize seluruh
+            // variabel yang ditangkap — termasuk $this, yang membawa
+            // $this->app (Container penuh), yang pada gilirannya memegang
+            // RouteCollection yang berisi closure route ini sendiri →
+            // referensi melingkar → "Maximum call stack size... Infinite
+            // recursion?" (dibuktikan nyata lewat
+            // SerializableClosure::unsigned($action) + serialize() sebelum
+            // fix ini). Helper global app() dipakai di sini justru supaya
+            // TIDAK ADA referensi ke $this sama sekali di dalam closure.
             Route::middleware(['web', "module.feature:$key", "module.permission:$key"])
                 ->get("/modules/$key", function () use ($key) {
                     return view('master::module-page', [
                         'moduleKey' => $key,
-                        'bankCode' => $this->app->make(BankConfig::class)->code(),
+                        'bankCode' => app(BankConfig::class)->code(),
                         'role' => auth()->user()?->role,
                     ]);
                 })

@@ -52,6 +52,8 @@ use CoreBank\Master\Modules\Base\SamsatV2ReportModule;
 use CoreBank\Master\Modules\Base\TransferReportModule;
 use CoreBank\Master\Modules\Base\MerchantSummaryModule;
 use CoreBank\Master\Modules\Base\PenjualanSummaryModule;
+use CoreBank\Master\Modules\Base\PinpadReportModule;
+use CoreBank\Master\Modules\Base\PinpadV2ReportModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -128,6 +130,8 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_transfer', TransferReportModule::class);
             $registry->register('summary_merchant', MerchantSummaryModule::class);
             $registry->register('summary_penjualan', PenjualanSummaryModule::class);
+            $registry->register('laporan_pinpad', PinpadReportModule::class);
+            $registry->register('laporan_pinpad_v2', PinpadV2ReportModule::class);
 
             return $registry;
         });

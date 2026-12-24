@@ -227,6 +227,45 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
+
+        // Batch D: modul dengan FK — Kota harus dibuat lebih dulu karena
+        // KodeCabang dan UptSamsat punya FK nullable ke sana, dan Pajak
+        // punya FK wajib ke BusinessType (sudah ada dari Batch A).
+        Schema::create('reff_kota', function (Blueprint $table) {
+            $table->id();
+            $table->string('name_kota')->unique();
+            $table->string('kode_dati')->nullable();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_cabang', function (Blueprint $table) {
+            $table->id();
+            $table->string('name_cabang');
+            $table->string('kode_cabang')->unique();
+            $table->foreignId('kota_id')->nullable()->constrained('reff_kota');
+            $table->string('jenis_cabang');
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_business_type_tax', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('business_type_id')->constrained('reff_business_type');
+            $table->decimal('tax_prs100', 5, 2);
+            $table->boolean('status')->default(true);
+            $table->timestamps();
+        });
+
+        Schema::create('reff_upt_samsat', function (Blueprint $table) {
+            $table->id();
+            $table->string('upt_samsat_name');
+            $table->string('upt_code')->unique();
+            $table->foreignId('kota_id')->nullable()->constrained('reff_kota');
+            $table->string('payment_type')->nullable();
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

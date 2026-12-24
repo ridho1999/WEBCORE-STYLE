@@ -18,6 +18,7 @@ use CoreBank\Master\Http\Livewire\ModuleTable;
 use CoreBank\Master\Modules\Base\BrandModule;
 use CoreBank\Master\Modules\Base\DeviceModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
+use CoreBank\Master\Modules\Base\RoleModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -53,6 +54,10 @@ class MasterServiceProvider extends ServiceProvider
             // custom action, membuktikan pola generik tetap berlaku tanpa
             // tambahan apa pun di Registry/ModuleTable/route produksi.
             $registry->register('brand', BrandModule::class);
+            // Modul bisnis keempat — katalog role (label), bukan mesin
+            // permission; menu_permissions/menu_privilege tetap satu-satunya
+            // yang memberi hak akses.
+            $registry->register('role', RoleModule::class);
 
             return $registry;
         });

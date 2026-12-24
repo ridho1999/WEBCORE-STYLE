@@ -88,7 +88,33 @@ class ModuleFilterBar extends Component
      */
     public function applyFilters(): void
     {
-        $this->dispatch('module-table:filters-updated', filters: $this->active);
+        $this->dispatch('module-table:filters-updated', filters: $this->stripEmptyFilterValues($this->active));
+    }
+
+    /**
+     * Fix review finding I4: field partials (termasuk date_range) di-bind
+     * LANGSUNG ke "active.{key}" lewat wire:model, bukan lewat applyFilter()
+     * per keystroke (lihat docblock applyFilters() di atas) — jadi
+     * mengosongkan sebuah field lalu klik "Terapkan" sebelumnya mengirim
+     * nilai kosong ('' atau ['from'=>'','to'=>'']) APA ADANYA, berbeda dari
+     * applyFilter() yang sudah benar membuang filter kosong. Nilai kosong
+     * yang lolos itu lalu dipakai whereBetween($col, ['', '']) oleh
+     * DateRangeFilterApplier — bukan "tidak memfilter", tapi SEBUAH FILTER
+     * (hampir pasti tidak mengembalikan baris apa pun), kebalikan dari
+     * yang diharapkan pengguna saat mereka mengosongkan field itu.
+     *
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    private function stripEmptyFilterValues(array $filters): array
+    {
+        return array_filter($filters, static function ($value) {
+            if (is_array($value)) {
+                return array_filter($value, static fn ($v) => $v !== '' && $v !== null) !== [];
+            }
+
+            return $value !== '' && $value !== null;
+        });
     }
 
     public function render(): View

@@ -145,10 +145,32 @@ class ModuleTable extends Component
     #[On('module-table:filters-updated')]
     public function updateFilters(array $filters): void
     {
-        $this->activeFilters = $filters;
+        // Fix review finding I4 (lapis pertahanan kedua): ModuleFilterBar
+        // kini sudah membuang nilai kosong sebelum dispatch, tapi
+        // "module-table:filters-updated" adalah event Livewire biasa —
+        // apa pun bisa men-dispatch-nya, bukan cuma ModuleFilterBar. Dibuang
+        // lagi di sini supaya ModuleTable tidak pernah menjalankan
+        // whereBetween($col, ['', '']) atau where($col, '') dari sumber
+        // mana pun.
+        $this->activeFilters = $this->stripEmptyFilterValues($filters);
         $this->cursor = null;
         $this->priorCursors = [];
         $this->loadPage(null);
+    }
+
+    /**
+     * @param  array<string, mixed>  $filters
+     * @return array<string, mixed>
+     */
+    private function stripEmptyFilterValues(array $filters): array
+    {
+        return array_filter($filters, static function ($value) {
+            if (is_array($value)) {
+                return array_filter($value, static fn ($v) => $v !== '' && $v !== null) !== [];
+            }
+
+            return $value !== '' && $value !== null;
+        });
     }
 
     #[On('module-table:refresh')]

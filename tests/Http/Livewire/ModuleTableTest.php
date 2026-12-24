@@ -293,6 +293,27 @@ class ModuleTableTest extends TestCase
             ->assertCount('rows', 2);
     }
 
+    /**
+     * Fix review finding I4 (lapis pertahanan kedua): "module-table:filters-updated"
+     * adalah event Livewire biasa — apa pun bisa men-dispatch-nya dengan
+     * nilai kosong, bukan cuma ModuleFilterBar (yang sudah membuangnya
+     * sendiri). ModuleTable harus tetap membuang nilai kosong di sisinya
+     * sendiri supaya tidak pernah menjalankan where('device_brand_id', '')
+     * — yang akan mengecualikan SEMUA baris, bukan "tidak memfilter".
+     */
+    public function test_filters_updated_event_with_an_empty_value_is_treated_as_no_filter_at_all(): void
+    {
+        $this->activateDeviceFeature();
+        $this->allowDevicePermission('admin', 'device');
+        $brandA = DeviceBrand::create(['name' => 'A']);
+        Device::create(['serial_number' => 'SN304', 'imei' => 'IMEI304', 'device_brand_id' => $brandA->id]);
+        Device::create(['serial_number' => 'SN305', 'imei' => 'IMEI305']);
+
+        Livewire::test(ModuleTable::class, ['moduleKey' => 'device', 'bankCode' => 'demo', 'role' => 'admin'])
+            ->dispatch('module-table:filters-updated', filters: ['device_brand_id' => ''])
+            ->assertCount('rows', 2);
+    }
+
     public function test_refresh_event_reloads_the_current_page(): void
     {
         $this->activateDeviceFeature();

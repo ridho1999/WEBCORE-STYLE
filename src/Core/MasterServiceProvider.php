@@ -82,6 +82,7 @@ use CoreBank\Master\Modules\Base\SamsatReportModule;
 use CoreBank\Master\Modules\Base\SamsatSummaryModule;
 use CoreBank\Master\Modules\Base\MonitoringEdcModule;
 use CoreBank\Master\Modules\Base\RekapSummaryModule;
+use CoreBank\Master\Modules\Base\InventoryReportModule;
 use CoreBank\Master\Modules\Base\StatusMerchantReportModule;
 use CoreBank\Master\Modules\Base\StatusTrxReportModule;
 use CoreBank\Master\Modules\Registry;
@@ -192,6 +193,7 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('summary_rekap', RekapSummaryModule::class);
             $registry->register('monitoring_edc', MonitoringEdcModule::class);
             $registry->register('laporan_status_merchant', StatusMerchantReportModule::class);
+            $registry->register('laporan_inventory', InventoryReportModule::class);
 
             return $registry;
         });

@@ -27,8 +27,18 @@ class FilterTypeRegistry
         return new $class();
     }
 
+    /**
+     * Normalisasi ke value=>label supaya resources/views/fields/select.blade.php
+     * (yang mengasumsikan $options berbentuk itu) bekerja untuk KEDUA bentuk
+     * source yang dipakai modul: list sekuensial (mis. MerchantModule's
+     * ['active','inactive']) dinormalisasi jadi value==label; array asosiatif
+     * (mis. DeviceModule's DeviceBrand::pluck('name','id'), sudah id=>label)
+     * dibiarkan apa adanya.
+     */
     public function resolveSource(mixed $source): array
     {
-        return is_callable($source) ? $source() : $source;
+        $resolved = is_callable($source) ? $source() : $source;
+
+        return array_is_list($resolved) ? array_combine($resolved, $resolved) : $resolved;
     }
 }

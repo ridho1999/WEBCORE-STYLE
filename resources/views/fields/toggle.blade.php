@@ -1,4 +1,4 @@
 <div class="flex items-center gap-2">
-    <input type="checkbox" wire:model="{{ $key }}" class="rounded border-gray-300">
+    <input type="checkbox" wire:model="{{ $binding ?? $key }}" class="rounded border-gray-300">
     <label class="text-sm font-medium text-gray-700">{{ $label }}</label>
 </div>

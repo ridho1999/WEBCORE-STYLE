@@ -450,7 +450,10 @@ class MasterServiceProvider extends ServiceProvider
                     return view('master::module-page', [
                         'moduleKey' => $key,
                         'bankCode' => app(BankConfig::class)->code(),
-                        'role' => auth()->user()?->role,
+                        // Fix 2026-12-25: auth()->user()->role bisa berupa
+                        // objek relasi Eloquent (lihat AuthRole), bukan
+                        // selalu string -- lihat dokumentasi di sana.
+                        'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
                     ]);
                 })
                 ->name("master.modules.$key");

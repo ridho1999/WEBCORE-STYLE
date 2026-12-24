@@ -6,6 +6,7 @@ use Closure;
 use CoreBank\Master\Core\BankConfig;
 use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\MenuPermissionService;
+use CoreBank\Master\Support\AuthRole;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -18,7 +19,7 @@ class CheckModulePermission
     public function handle(Request $request, Closure $next, string $moduleKey): Response
     {
         $bankCode = app(BankConfig::class)->code();
-        $role = auth()->user()?->role;
+        $role = AuthRole::resolve(auth()->user()?->role);
 
         if (! $role || ! $this->permissions->canAccess($bankCode, $role, $moduleKey)) {
             app(AuditService::class)->record(

@@ -103,6 +103,85 @@ class CheckModulePermissionTest extends TestCase
         $response->assertOk();
     }
 
+    /**
+     * CoreBank\Master\Modules\Base\Models\User::role() is an Eloquent
+     * BelongsTo relation, so ->role on a real User model is a Role object,
+     * not a string -- a host app whose Authenticatable is that User model
+     * would otherwise hand this middleware a Role object where
+     * MenuPermissionService::canAccess(string $role, ...) requires a
+     * string, a TypeError that would 500 every permission-checked request.
+     * Simulated here with a duck-typed object (an anonymous class exposing
+     * ->description) rather than the real Role Eloquent model, since this
+     * middleware must tolerate either shape without depending on Eloquent.
+     */
+    private function actingAsRoleObject(string $roleDescription, int|string $id = 1): void
+    {
+        $roleObject = new class($roleDescription)
+        {
+            public function __construct(public string $description) {}
+        };
+
+        $user = new class($id, $roleObject) implements Authenticatable
+        {
+            public function __construct(public int|string $id, public object $role) {}
+
+            public function getAuthIdentifierName()
+            {
+                return 'id';
+            }
+
+            public function getAuthIdentifier()
+            {
+                return $this->id;
+            }
+
+            public function getAuthPasswordName()
+            {
+                return 'password';
+            }
+
+            public function getAuthPassword()
+            {
+                return 'hashed';
+            }
+
+            public function getRememberToken()
+            {
+                return null;
+            }
+
+            public function setRememberToken($value) {}
+
+            public function getRememberTokenName()
+            {
+                return 'remember_token';
+            }
+        };
+
+        $this->actingAs($user);
+        app(SessionGuardService::class)->claim('demo', $id);
+    }
+
+    public function test_allows_request_when_auth_user_role_is_a_relation_object_not_a_string(): void
+    {
+        $this->activateFeature();
+
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'demo',
+            'role' => 'admin',
+            'module_key' => 'merchant',
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAsRoleObject('admin');
+
+        $response = $this->get('/modules/merchant');
+
+        $response->assertOk();
+    }
+
     public function test_denied_request_is_audited(): void
     {
         $this->activateFeature();

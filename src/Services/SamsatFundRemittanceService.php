@@ -148,7 +148,14 @@ class SamsatFundRemittanceService
     public function receiverScope(): array
     {
         $user = auth()->user();
-        if (! $user || ! $user->instance_receiver_id) {
+        if (! $user) {
+            // Dana Samsat adalah data finansial -- tanpa sesi login, caller
+            // tidak boleh diam-diam dianggap "akses penuh tanpa scope".
+            // Middleware route adalah pertahanan pertama; ini pertahanan
+            // kedua di titik yang benar-benar menentukan scope data.
+            throw new AuthorizationException('Harus login untuk mengakses data rekonsiliasi dana Samsat.');
+        }
+        if (! $user->instance_receiver_id) {
             return ['group' => null, 'kota_id' => null];
         }
 

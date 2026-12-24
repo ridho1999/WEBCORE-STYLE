@@ -179,4 +179,28 @@ class CrudActionServiceTest extends TestCase
 
         $this->assertSame('Toko Baru', $model->name);
     }
+
+    /**
+     * Bug yang sudah didokumentasikan di docblock validatedAttributes() sejak
+     * awal ("Known limitation... flagged for future hardening") tapi belum
+     * pernah dites — baru benar-benar kena sekarang karena ModuleForm (plan
+     * 2026-12-24) adalah pemanggil UI pertama yang mengedit record TANPA
+     * mengubah field unique-nya. Sebelum fix ini, update() di bawah akan
+     * melempar ModuleValidationException ("mid sudah dipakai") padahal
+     * mid-nya memang milik row yang sama yang sedang diupdate.
+     */
+    public function test_updating_a_record_without_changing_its_unique_field_does_not_fail_validation(): void
+    {
+        $merchant = Merchant::create(['mid' => 'MID100', 'name' => 'Toko Lama', 'status' => 'active']);
+
+        $updated = (new CrudActionService())->update(
+            new MerchantModule(),
+            $merchant->getKey(),
+            ['mid' => 'MID100', 'name' => 'Toko Baru'],
+            'demo',
+            'admin',
+        );
+
+        $this->assertSame('Toko Baru', $updated->name);
+    }
 }

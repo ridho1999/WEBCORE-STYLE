@@ -11,6 +11,7 @@ use CoreBank\Master\Modules\Registry;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class CrudActionService
@@ -41,7 +42,7 @@ class CrudActionService
         $this->ensureAccessible($module, $bankCode, $role);
         $this->ensureActionEnabled($module, 'update');
 
-        $safe = $this->validatedAttributes($module, $attributes, partial: true);
+        $safe = $this->validatedAttributes($module, $attributes, partial: true, excludeId: $id);
 
         $model = $module->baseQuery()->findOrFail($id);
         $model->fill($safe);
@@ -112,12 +113,17 @@ class CrudActionService
      * (create()) applies every declared field's rules, since a brand new row
      * must satisfy all of them at once.
      *
-     * Known limitation (not exercised by this task's tests, flagged for
-     * future hardening): a "unique" rule on a field included in a partial
-     * update will fail against the row's own current value, since it has
-     * no way to exclude the row being updated from the uniqueness check.
+     * $excludeId: fix for the limitation this docblock used to flag as known
+     * but untested ("a unique rule on a field in a partial update will fail
+     * against the row's own current value") — it stayed untested until a
+     * real UI (ModuleForm, plan 2026-12-24) finally edited an existing row
+     * without changing its unique field. update() passes the row's own id
+     * here; create() never does (a brand new row has nothing to exclude).
+     * When set, every 'unique:...' string rule is rewritten into a
+     * Rule::unique(...)->ignore($excludeId) object instead, so a field kept
+     * at its own current value never fails against itself.
      */
-    private function validatedAttributes(ModuleContract $module, array $attributes, bool $partial = false): array
+    private function validatedAttributes(ModuleContract $module, array $attributes, bool $partial = false, int|string|null $excludeId = null): array
     {
         $allowed = array_column($module->formFields(), 'key');
         $safe = array_intersect_key($attributes, array_flip($allowed));
@@ -127,10 +133,30 @@ class CrudActionService
             $rules = array_intersect_key($rules, $safe);
         }
 
+        if ($excludeId !== null) {
+            foreach ($rules as $field => $ruleList) {
+                $rules[$field] = array_map(
+                    fn ($rule) => $this->ignoreCurrentRowOnUniqueRule($rule, $field, $excludeId),
+                    $ruleList,
+                );
+            }
+        }
+
         try {
             return Validator::make($safe, $rules)->validate();
         } catch (ValidationException $e) {
             throw new ModuleValidationException($e->errors());
         }
+    }
+
+    private function ignoreCurrentRowOnUniqueRule(mixed $rule, string $field, int|string $excludeId): mixed
+    {
+        if (! is_string($rule) || ! str_starts_with($rule, 'unique:')) {
+            return $rule;
+        }
+
+        [$table, $column] = array_pad(explode(',', substr($rule, strlen('unique:')), 2), 2, null);
+
+        return Rule::unique($table, $column ?? $field)->ignore($excludeId);
     }
 }

@@ -9,14 +9,19 @@ use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\MenuPermissionService;
 use Illuminate\View\View;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 class ModuleFilterBar extends Component
 {
+    // Terkunci (temuan reviewer akhir C3): lihat catatan di ModuleTable.
+    #[Locked]
     public string $moduleKey;
 
+    #[Locked]
     public string $bankCode;
 
+    #[Locked]
     public string $role;
 
     public array $active = [];

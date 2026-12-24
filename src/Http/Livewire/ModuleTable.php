@@ -15,15 +15,27 @@ use CoreBank\Master\Services\MenuPermissionService;
 use CoreBank\Master\Services\SensitiveDataService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\View\View;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class ModuleTable extends Component
 {
+    // Terkunci (temuan reviewer akhir C3): tanpa #[Locked], properti publik
+    // ini bisa ditimpa klien lewat payload "updates" pada request Livewire
+    // mana pun (bukan hanya saat mount()) — role='admin' yang dikirim
+    // langsung lewat payload itu terbukti BISA melewati pengecekan izin
+    // customAction (lihat ledger ruling), melanggar Global Constraint
+    // "bankCode/role HARUS diturunkan server-side ... tidak pernah dari
+    // input ... yang dikontrol klien". #[Locked] membuat Livewire menolak
+    // setiap percobaan menimpa properti ini dari sisi klien.
+    #[Locked]
     public string $moduleKey;
 
+    #[Locked]
     public string $bankCode;
 
+    #[Locked]
     public string $role;
 
     /**

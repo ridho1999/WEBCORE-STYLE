@@ -11,17 +11,27 @@ use CoreBank\Master\Services\AuditService;
 use CoreBank\Master\Services\CrudActionService;
 use CoreBank\Master\Services\MenuPermissionService;
 use Illuminate\View\View;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class ModuleForm extends Component
 {
+    // Terkunci (temuan reviewer akhir C3): lihat catatan di ModuleTable.
+    // editingId ikut dikunci — tanpa ini klien bisa menimpa id yang sedang
+    // diedit lewat payload "updates" dan memaksa save() menulis ke record
+    // lain, melewati alur openEdit() yang semestinya mengisi $values dari
+    // data yang sudah diverifikasi lebih dulu.
+    #[Locked]
     public string $moduleKey;
 
+    #[Locked]
     public string $bankCode;
 
+    #[Locked]
     public string $role;
 
+    #[Locked]
     public int|string|null $editingId = null;
 
     public array $values = [];

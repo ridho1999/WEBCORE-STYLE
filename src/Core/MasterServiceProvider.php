@@ -25,6 +25,11 @@ use CoreBank\Master\Modules\Base\FeeBasedModule;
 use CoreBank\Master\Modules\Base\RewardModule;
 use CoreBank\Master\Modules\Base\RewardTaxModule;
 use CoreBank\Master\Modules\Base\TransaksiParameterModule;
+use CoreBank\Master\Modules\Base\TypeTokoModule;
+use CoreBank\Master\Modules\Base\VehicleTypeModule;
+use CoreBank\Master\Modules\Base\WasteTypeModule;
+use CoreBank\Master\Modules\Base\ReasonMerchantModule;
+use CoreBank\Master\Modules\Base\ReasonUnlinkDeviceModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -74,6 +79,11 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('reward', RewardModule::class);
             $registry->register('reward_tax', RewardTaxModule::class);
             $registry->register('transaksi_parameter', TransaksiParameterModule::class);
+            $registry->register('type_toko', TypeTokoModule::class);
+            $registry->register('vehicle_type', VehicleTypeModule::class);
+            $registry->register('waste_type', WasteTypeModule::class);
+            $registry->register('reason_merchant', ReasonMerchantModule::class);
+            $registry->register('reason_unlink_device', ReasonUnlinkDeviceModule::class);
 
             return $registry;
         });

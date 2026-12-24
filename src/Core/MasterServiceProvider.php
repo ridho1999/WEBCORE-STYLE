@@ -64,6 +64,10 @@ use CoreBank\Master\Modules\Base\ParkMembershipReportModule;
 use CoreBank\Master\Modules\Base\ParkirSummaryModule;
 use CoreBank\Master\Modules\Base\EpajakReportModule;
 use CoreBank\Master\Modules\Base\EpajakSummaryModule;
+use CoreBank\Master\Modules\Base\RetribusiCustomReportModule;
+use CoreBank\Master\Modules\Base\RetribusiHewanReportModule;
+use CoreBank\Master\Modules\Base\GeneralSummaryModule;
+use CoreBank\Master\Modules\Base\HewanSummaryModule;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -152,6 +156,10 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('summary_parkir', ParkirSummaryModule::class);
             $registry->register('laporan_epajak', EpajakReportModule::class);
             $registry->register('summary_epajak', EpajakSummaryModule::class);
+            $registry->register('laporan_retribusi_custom', RetribusiCustomReportModule::class);
+            $registry->register('laporan_retribusi_hewan', RetribusiHewanReportModule::class);
+            $registry->register('summary_general', GeneralSummaryModule::class);
+            $registry->register('summary_hewan', HewanSummaryModule::class);
 
             return $registry;
         });

@@ -266,6 +266,20 @@ abstract class TestCase extends Orchestra
             $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
+
+        // Modul Config pertama (LimitLakupandaiModule) — padanan bersih dari
+        // LimitLakupandaiConfig/reff_lakupandai_limit di project lama. Satu-
+        // satunya dari 6 kelas "Config" lama yang murni CRUD sederhana tanpa
+        // FK ke tabel ambigu atau koneksi DB lain.
+        Schema::create('reff_lakupandai_limit', function (Blueprint $table) {
+            $table->id();
+            $table->string('transaction_type')->unique();
+            $table->decimal('min_amount', 15, 2);
+            $table->decimal('max_amount', 15, 2);
+            $table->decimal('multiple_of', 15, 2);
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

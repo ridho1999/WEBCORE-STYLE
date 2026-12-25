@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Modules\Base\Models;
 
+use CoreBank\Master\Support\Auditable;
 use Illuminate\Database\Eloquent\Attributes\Guarded;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
@@ -17,6 +18,8 @@ use Illuminate\Database\Eloquent\Model;
 #[Guarded([])]
 class ProductGroup extends Model
 {
+    use Auditable;
+
     protected $primaryKey = 'product_group_id';
 
     protected $keyType = 'string';

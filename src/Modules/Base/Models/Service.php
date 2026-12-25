@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Modules\Base\Models;
 
+use CoreBank\Master\Support\Auditable;
 use Illuminate\Database\Eloquent\Attributes\Guarded;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
@@ -15,6 +16,8 @@ use Illuminate\Database\Eloquent\Model;
 #[Guarded([])]
 class Service extends Model
 {
+    use Auditable;
+
     protected $primaryKey = 'service_id';
 
     protected $keyType = 'string';

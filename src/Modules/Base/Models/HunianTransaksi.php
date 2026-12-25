@@ -4,6 +4,7 @@ namespace CoreBank\Master\Modules\Base\Models;
 
 use Illuminate\Database\Eloquent\Attributes\Guarded;
 use Illuminate\Database\Eloquent\Attributes\Table;
+use CoreBank\Master\Support\Auditable;
 use Illuminate\Database\Eloquent\Model;
 
 /**
@@ -16,4 +17,5 @@ use Illuminate\Database\Eloquent\Model;
 #[Guarded([])]
 class HunianTransaksi extends Model
 {
+    use Auditable;
 }

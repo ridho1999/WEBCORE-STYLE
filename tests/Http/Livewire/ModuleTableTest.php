@@ -5,6 +5,7 @@ namespace CoreBank\Master\Tests\Http\Livewire;
 use CoreBank\Master\Http\Livewire\ModuleTable;
 use CoreBank\Master\Modules\Base\Models\Device;
 use CoreBank\Master\Modules\Base\Models\DeviceBrand;
+use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Exceptions\CustomActionNotAllowedException;
 use CoreBank\Master\Modules\Exceptions\ModuleAccessDeniedException;
 use CoreBank\Master\Tests\TestCase;
@@ -141,13 +142,14 @@ class ModuleTableTest extends TestCase
      */
     public function test_rendered_rows_mask_sensitive_columns(): void
     {
-        DB::table('merchants')->insert([
+        // Merchant::create() (not a raw DB::table insert) so nik is written
+        // through SensitiveCast, matching how a real row reaches this table
+        // after the 2026-12-25 security review.
+        Merchant::create([
             'mid' => 'M999',
             'name' => 'Toko Sensitif',
             'status' => 'active',
             'nik' => '3171000000000001',
-            'created_at' => now(),
-            'updated_at' => now(),
         ]);
 
         Livewire::test(ModuleTable::class, ['moduleKey' => 'merchant', 'bankCode' => 'demo', 'role' => 'admin'])

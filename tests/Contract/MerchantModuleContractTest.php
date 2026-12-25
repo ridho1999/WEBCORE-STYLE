@@ -4,6 +4,7 @@ namespace CoreBank\Master\Tests\Contract;
 
 use CoreBank\Master\Http\Livewire\ModuleTable;
 use CoreBank\Master\Modules\Base\MerchantModule;
+use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Exceptions\CustomActionNotAllowedException;
 use CoreBank\Master\Modules\Exceptions\ModuleValidationException;
 use CoreBank\Master\Modules\Filters\FilterTypeRegistry;
@@ -138,13 +139,14 @@ class MerchantModuleContractTest extends ModuleContractTestCase
      */
     public function test_standard_actions_and_export_work_end_to_end_with_masking(): void
     {
-        DB::table('merchants')->insert([
+        // Merchant::create() (not a raw DB::table insert) so nik is written
+        // through SensitiveCast, matching how a real row reaches this table
+        // after the 2026-12-25 security review.
+        Merchant::create([
             'mid' => 'M900',
             'name' => 'Toko Sensitif',
             'status' => 'active',
             'nik' => '3171000000000001',
-            'created_at' => now(),
-            'updated_at' => now(),
         ]);
 
         $module = new class extends MerchantModule

@@ -57,7 +57,7 @@ abstract class TestCase extends Orchestra
             $table->string('mid')->unique();
             $table->string('name');
             $table->string('status')->default('active');
-            $table->string('nik')->nullable();
+            $table->text('nik')->nullable();
             // Retrofit (tier Report & Summary, 2026-12-24): dua kolom tambahan
             // dipakai beberapa laporan transaksi lama (mis. LaporanInventoryReport,
             // LaporanPaymentReport) — cabang_id (penunjuk logis ke reff_cabang.id,
@@ -424,7 +424,7 @@ abstract class TestCase extends Orchestra
                 $table->string('mid')->nullable();
                 $table->decimal('amount', 15, 2)->default(0);
                 $table->decimal('fee', 15, 2)->default(0);
-                $table->string('account_number')->nullable();
+                $table->text('account_number')->nullable();
                 $table->string('no_resi')->nullable();
                 $table->string('tid')->nullable();
                 $table->string('berita')->nullable();
@@ -513,7 +513,7 @@ abstract class TestCase extends Orchestra
             $table->string('bank_code')->nullable();
             $table->string('dest_acct_no')->nullable();
             $table->string('dest_name')->nullable();
-            $table->string('account_number')->nullable();
+            $table->text('account_number')->nullable();
             $table->string('rc_sw')->nullable();
             // payment_type_id -- dipakai SummaryPenjualanSummary untuk membedakan
             // tunai(1)/debit(2)/kredit(3)/qris(4); makna tiap kode persis seperti
@@ -575,7 +575,7 @@ abstract class TestCase extends Orchestra
             $table->decimal('nett_mdr', 15, 2)->default(0);
             $table->decimal('fee_agent', 15, 2)->default(0);
             $table->string('card_no')->nullable();
-            $table->string('account_number')->nullable();
+            $table->text('account_number')->nullable();
             $table->string('phone_no')->nullable();
             $table->string('no_resi')->nullable();
             $table->timestamps();
@@ -969,7 +969,7 @@ abstract class TestCase extends Orchestra
             $table->unsignedBigInteger('pos_reward_id')->nullable();
             $table->unsignedBigInteger('cashier_id')->nullable();
             $table->string('name')->nullable();
-            $table->string('account_number')->nullable();
+            $table->text('account_number')->nullable();
             $table->decimal('amount', 15, 2)->default(0);
             $table->decimal('amount_accumulation', 15, 2)->default(0);
             $table->decimal('reward_percentage', 8, 4)->default(0);

@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Tests\Services;
 
+use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
 use CoreBank\Master\Services\ExportService;
@@ -31,13 +32,14 @@ class ExportServiceTest extends TestCase
 
     public function test_export_masks_sensitive_columns_in_csv(): void
     {
-        DB::table('merchants')->insert([
+        // Merchant::create() (not a raw DB::table insert) so nik is written
+        // through SensitiveCast, matching how a real row reaches this table
+        // after the 2026-12-25 security review.
+        Merchant::create([
             'mid' => 'M001',
             'name' => 'Toko Sensitif',
             'status' => 'active',
             'nik' => '3171000000000001',
-            'created_at' => now(),
-            'updated_at' => now(),
         ]);
 
         $stream = fopen('php://temp', 'w+');

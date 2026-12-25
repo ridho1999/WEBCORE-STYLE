@@ -3,17 +3,27 @@
 namespace CoreBank\Master\Tests\Support;
 
 use CoreBank\Master\Tests\TestCase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
- * Guards the masking-coverage decision from the 2026-12-25 gap review:
- * `nik` (Merchant) was already masked; `account_number` was found to be a
- * genuine PII-adjacent column on six transaction/detail models (confirmed
- * via the report modules that select it: PumPoscaSummaryModule,
- * PumPosCaReportModule, TransferReportModule, PaymentReportModule,
- * PurchaseReportModule) but was not registered with sensitiveKeys() on any
- * of them. This is masking-only (display/export/audit scrubbing), not
- * encryption-at-rest — SensitiveCast was deliberately not added here, per
- * the user's explicit decision to keep this change small.
+ * Guards the masking-coverage decision from the 2026-12-25 gap review, and
+ * its 2026-12-25 follow-up: `nik` (Merchant) was already masked;
+ * `account_number` was found to be a genuine PII-adjacent column on six
+ * transaction/detail models (confirmed via the report modules that select
+ * it: PumPoscaSummaryModule, PumPosCaReportModule, TransferReportModule,
+ * PaymentReportModule, PurchaseReportModule) but was not registered with
+ * sensitiveKeys() on any of them. That first pass was masking-only
+ * (display/export/audit scrubbing), not encryption-at-rest — SensitiveCast
+ * was deliberately not added then, per the user's explicit decision to keep
+ * that change small.
+ *
+ * The broader 2026-12-25 security review ("cek semua security nya, terutama
+ * semua payload harus di encrypt") reopened that decision, and the user
+ * authorized closing the gap despite the real-schema-width risk (these
+ * tables are legacy/reused, not created by this package's own migrations —
+ * see 2026_12_25_000003_widen_sensitive_pii_columns_to_text). All seven
+ * fields now use SensitiveCast, mirroring Bank::tenant_db_pass.
  */
 class SensitiveKeysCoverageTest extends TestCase
 {
@@ -48,6 +58,75 @@ class SensitiveKeysCoverageTest extends TestCase
             $expectedKey,
             $model->sensitiveKeys(),
             "{$modelClass}::sensitiveKeys() is expected to include '{$expectedKey}'."
+        );
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string, array<string, mixed>}>
+     */
+    public static function encryptedColumnProvider(): iterable
+    {
+        // [modelClass, table, column, extra required attributes a row needs]
+        yield 'Merchant/nik' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\Merchant', 'merchants', 'nik',
+            ['mid' => 'M900', 'name' => 'Toko Aman', 'status' => 'active'],
+        ];
+        yield 'PosRewardDetail/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\PosRewardDetail', 'pos_reward_detail', 'account_number', [],
+        ];
+        yield 'TransferTransaction/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\TransferTransaction', 'transfer_transaction', 'account_number',
+            ['transaction_id' => 'TRX-TRF-1', 'transaction_time' => '2026-12-25 00:00:00'],
+        ];
+        yield 'PaymentPlnTransaction/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\PaymentPlnTransaction', 'payment_pln_transaction', 'account_number',
+            ['transaction_id' => 'TRX-PLN-1', 'transaction_time' => '2026-12-25 00:00:00'],
+        ];
+        yield 'TaxTransaction/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\TaxTransaction', 'tax_transaction', 'account_number',
+            ['transaction_id' => 'TRX-TAX-1', 'transaction_time' => '2026-12-25 00:00:00'],
+        ];
+        yield 'PaymentUnivTransaction/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\PaymentUnivTransaction', 'payment_univ_transaction', 'account_number',
+            ['transaction_id' => 'TRX-UNIV-1', 'transaction_time' => '2026-12-25 00:00:00'],
+        ];
+        yield 'PurchaseTransaction/account_number' => [
+            'CoreBank\\Master\\Modules\\Base\\Models\\PurchaseTransaction', 'purchase_transaction', 'account_number',
+            ['transaction_id' => 'TRX-PUR-1', 'transaction_time' => '2026-12-25 00:00:00'],
+        ];
+    }
+
+    /**
+     * @dataProvider encryptedColumnProvider
+     * @param array<string, mixed> $extraAttributes
+     */
+    public function test_model_encrypts_the_expected_column_at_rest(
+        string $modelClass,
+        string $table,
+        string $column,
+        array $extraAttributes
+    ): void {
+        $plain = 'PLAINTEXT-' . Str::random(8);
+
+        $model = $modelClass::create([...$extraAttributes, $column => $plain]);
+
+        $raw = DB::table($table)->where('id', $model->id)->value($column);
+        $this->assertNotSame(
+            $plain,
+            $raw,
+            "{$modelClass}::{$column} is expected to be encrypted at rest, not stored as plaintext."
+        );
+        $this->assertStringNotContainsString(
+            $plain,
+            (string) $raw,
+            "{$modelClass}::{$column}'s stored value must not contain the plaintext."
+        );
+
+        $fresh = $modelClass::find($model->id);
+        $this->assertSame(
+            $plain,
+            $fresh->{$column},
+            "{$modelClass}::{$column} is expected to decrypt back to the original value via SensitiveCast."
         );
     }
 }

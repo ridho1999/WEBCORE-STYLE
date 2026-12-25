@@ -88,6 +88,7 @@ use CoreBank\Master\Modules\Base\RekapSummaryModule;
 use CoreBank\Master\Modules\Base\InventoryReportModule;
 use CoreBank\Master\Modules\Base\StatusMerchantReportModule;
 use CoreBank\Master\Modules\Base\StatusTrxReportModule;
+use CoreBank\Master\Modules\Exceptions\RendersUserFacingError;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
 use CoreBank\Master\Services\AuditService;
@@ -103,8 +104,10 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Livewire\Livewire;
 
 class MasterServiceProvider extends ServiceProvider
@@ -283,6 +286,88 @@ class MasterServiceProvider extends ServiceProvider
             }
         });
 
+        // Before this, every domain exception in Modules/Exceptions (and the
+        // two under Modules/Fields and Modules/Filters) was a plain
+        // RuntimeException whose getMessage() is a raw, English, developer-
+        // facing string (e.g. "Access to module [merchant] denied: reason.")
+        // — when one went uncaught (most commonly ModuleAccessDeniedException
+        // thrown from a Livewire AJAX update request, after
+        // ensureAccessible() re-checks mid-session and finds access was
+        // revoked), that raw string is exactly what reaches the end user
+        // (a bank teller/staff), with no Indonesian translation and no
+        // visual styling at all.
+        //
+        // This renderable() is intentionally generic over the
+        // RendersUserFacingError marker interface rather than one closure
+        // per exception class, so a future domain exception opts in simply
+        // by implementing the interface. getMessage() itself is left
+        // untouched on every implementing class — it still flows into the
+        // reportable() above (crash log) and into AuditService with full
+        // technical detail; only the HTTP response shown to the browser is
+        // replaced.
+        //
+        // ModuleValidationException deliberately does NOT implement this
+        // interface: it is already caught locally in ModuleForm::save() and
+        // converted into field-level Livewire validation errors shown
+        // inline via @error(), so it never reaches this handler in normal
+        // operation.
+        // NOTE: the closure is type-hinted \Throwable, not the
+        // RendersUserFacingError interface — Illuminate\Support\Reflector::
+        // getParameterClassNames() (which Handler::render() uses to decide
+        // which registered renderable() closures to even invoke for a given
+        // exception) only resolves ReflectionNamedType/ReflectionUnionType
+        // parameter types. An intersection type hint resolves to no type at
+        // all, which would make Handler::render() skip this closure
+        // entirely for every exception. The instanceof check below does the
+        // narrowing instead, and returning null for a non-match lets
+        // Laravel's default handling (or another registered renderable())
+        // take over, exactly as if this callback were never registered.
+        $this->app->make(ExceptionHandler::class)->renderable(function (\Throwable $e) {
+            if (! $e instanceof RendersUserFacingError) {
+                return null;
+            }
+
+            return response()->view('master::errors.module-error', [
+                'status' => $e->httpStatus(),
+                'title' => $e->userTitle(),
+                'message' => $e->userMessage(),
+            ], $e->httpStatus());
+        });
+
+        // Generic Laravel/Symfony HTTP errors (a mistyped module key hitting
+        // the router's own 404 before any of our own code runs, a CSRF-
+        // expired 419 on a module form submit, CheckModulePermission's
+        // abort(403), etc.) on webcore-style's OWN routes. Deliberately
+        // scoped by route name (this package's own "master." naming
+        // convention — master.modules.*, master.samsat.*, master.assets.css)
+        // rather than applied globally: this package is mounted inside a
+        // larger host application, and a package overriding the HOST app's
+        // own 404/500/etc. pages for routes it has nothing to do with would
+        // be overreach, and would make debugging the host's own unrelated
+        // pages harder, not easier. Any route whose name doesn't start with
+        // "master." — including a request with no resolved route at all —
+        // falls through untouched to the host's own handling.
+        $this->app->make(ExceptionHandler::class)->renderable(function (\Throwable $e, Request $request) {
+            if (! $e instanceof HttpExceptionInterface) {
+                return null;
+            }
+
+            $routeName = $request->route()?->getName();
+
+            if (! is_string($routeName) || ! str_starts_with($routeName, 'master.')) {
+                return null;
+            }
+
+            $status = $e->getStatusCode();
+            [$title, $message] = $this->httpErrorCopy($status);
+
+            return response()->view('master::errors.module-error', [
+                'status' => $status,
+                'title' => $title,
+                'message' => $message,
+            ], $status);
+        });
+
         // Same fill-in-if-unset style as the 'crash' log channel above: host
         // app can override any of these in its own config, otherwise these
         // defaults apply. retention_days is floored to a minimum of 1 at read
@@ -431,6 +516,17 @@ class MasterServiceProvider extends ServiceProvider
         // apa pun) — mekanisme yang benar untuk middleware yang butuh sesi.
         $this->app[Kernel::class]->appendMiddlewareToGroup('web', EnforceSingleSession::class);
 
+        // Tailwind CSS compiled asset for the shared layout
+        // (resources/views/layouts/app.blade.php) — served via a dedicated
+        // package route rather than requiring the host bank's app to run
+        // `vendor:publish` (which would silently leave the UI unstyled if
+        // ever skipped). Self-hosted static file, no CDN (on-prem/air-gapped
+        // VMs may have no outbound internet) and no paid asset.
+        Route::get('/vendor/core-bank-master/app.css', function () {
+            return response()
+                ->file(__DIR__.'/../../resources/dist/css/app.css', ['Content-Type' => 'text/css']);
+        })->name('master.assets.css');
+
         // Retrofit (Task 8, plan 2026-12-24): route produksi /modules/{key} yang
         // sebelumnya SENGAJA tidak ada (lihat komentar lama di tests/TestCase.php,
         // dihapus task ini) — satu route per key TERDAFTAR di Registry, bukan satu
@@ -456,13 +552,18 @@ class MasterServiceProvider extends ServiceProvider
             // TIDAK ADA referensi ke $this sama sekali di dalam closure.
             Route::middleware(['web', "module.feature:$key", "module.permission:$key"])
                 ->get("/modules/$key", function () use ($key) {
+                    $bankCode = app(BankConfig::class)->code();
+                    $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                     return view('master::module-page', [
                         'moduleKey' => $key,
-                        'bankCode' => app(BankConfig::class)->code(),
+                        'bankCode' => $bankCode,
                         // Fix 2026-12-25: auth()->user()->role bisa berupa
                         // objek relasi Eloquent (lihat AuthRole), bukan
                         // selalu string -- lihat dokumentasi di sana.
-                        'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                        'role' => $role,
+                        'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                        'activeModuleKey' => $key,
                     ]);
                 })
                 ->name("master.modules.$key");
@@ -476,9 +577,14 @@ class MasterServiceProvider extends ServiceProvider
         // sebagai ModuleContract palsu hanya demi lolos Registry::has().
         Route::middleware(['web', 'feature.flag:samsat_rekonsiliasi_dana', 'module.permission:samsat_rekonsiliasi_dana'])
             ->get('/samsat/rekonsiliasi-dana', function () {
+                $bankCode = app(BankConfig::class)->code();
+                $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                 return view('master::samsat-fund-remittance-page', [
-                    'bankCode' => app(BankConfig::class)->code(),
-                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                    'bankCode' => $bankCode,
+                    'role' => $role,
+                    'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                    'activeModuleKey' => 'samsat_rekonsiliasi_dana',
                 ]);
             })
             ->name('master.samsat.fund-remittance.page');
@@ -489,9 +595,14 @@ class MasterServiceProvider extends ServiceProvider
 
         Route::middleware(['web', 'feature.flag:samsat_slip_deposit', 'module.permission:samsat_slip_deposit'])
             ->get('/samsat/slip-deposit', function () {
+                $bankCode = app(BankConfig::class)->code();
+                $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                 return view('master::samsat-slip-deposit-page', [
-                    'bankCode' => app(BankConfig::class)->code(),
-                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                    'bankCode' => $bankCode,
+                    'role' => $role,
+                    'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                    'activeModuleKey' => 'samsat_slip_deposit',
                 ]);
             })
             ->name('master.samsat.slip-deposit.page');
@@ -499,5 +610,28 @@ class MasterServiceProvider extends ServiceProvider
         Route::middleware(['web', 'feature.flag:samsat_slip_deposit', 'module.permission:samsat_slip_deposit'])
             ->get('/samsat/slip-deposit/export/{jenis}', [\CoreBank\Master\Http\Controllers\SamsatExportController::class, 'slipDeposit'])
             ->name('master.samsat.slip-deposit.export');
+    }
+
+    /**
+     * Friendly Indonesian [title, message] copy for a generic HTTP status
+     * code, used by the "master."-route-scoped renderable() registered in
+     * boot() above. Falls back to a generic pair for any status this
+     * package doesn't have specific copy for, rather than leaking an English
+     * default reason phrase.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function httpErrorCopy(int $status): array
+    {
+        return match ($status) {
+            403 => ['Akses Ditolak', 'Anda tidak memiliki izin untuk mengakses halaman ini.'],
+            404 => ['Halaman Tidak Ditemukan', 'Halaman yang Anda tuju tidak ditemukan atau sudah tidak tersedia.'],
+            419 => ['Sesi Berakhir', 'Sesi Anda telah berakhir. Silakan muat ulang halaman dan coba lagi.'],
+            422 => ['Permintaan Tidak Valid', 'Data yang Anda kirim tidak valid. Silakan periksa kembali dan coba lagi.'],
+            429 => ['Terlalu Banyak Permintaan', 'Anda telah melakukan terlalu banyak permintaan. Silakan tunggu sejenak dan coba lagi.'],
+            503 => ['Sedang Pemeliharaan', 'Layanan sedang dalam pemeliharaan. Silakan coba lagi beberapa saat lagi.'],
+            500 => ['Kesalahan Server', 'Terjadi kesalahan pada sistem. Tim teknis kami telah diberi tahu.'],
+            default => ['Terjadi Kesalahan', 'Terjadi kesalahan saat memproses permintaan Anda. Silakan coba lagi.'],
+        };
     }
 }

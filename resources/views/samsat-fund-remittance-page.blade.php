@@ -1,13 +1,7 @@
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="utf-8">
-    <title>Rekonsiliasi Dana Samsat</title>
-    @livewireStyles
-</head>
-<body>
-    @livewire('master::livewire.samsat-fund-remittance-dashboard', ['bankCode' => $bankCode, 'role' => $role])
+@extends('master::layouts.app')
 
-    @livewireScripts
-</body>
-</html>
+@section('title', 'Rekonsiliasi Dana Samsat')
+
+@section('content')
+    @livewire('master::livewire.samsat-fund-remittance-dashboard', ['bankCode' => $bankCode, 'role' => $role])
+@endsection

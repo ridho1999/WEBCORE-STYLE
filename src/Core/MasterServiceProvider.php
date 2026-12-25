@@ -431,6 +431,17 @@ class MasterServiceProvider extends ServiceProvider
         // apa pun) — mekanisme yang benar untuk middleware yang butuh sesi.
         $this->app[Kernel::class]->appendMiddlewareToGroup('web', EnforceSingleSession::class);
 
+        // Tailwind CSS compiled asset for the shared layout
+        // (resources/views/layouts/app.blade.php) — served via a dedicated
+        // package route rather than requiring the host bank's app to run
+        // `vendor:publish` (which would silently leave the UI unstyled if
+        // ever skipped). Self-hosted static file, no CDN (on-prem/air-gapped
+        // VMs may have no outbound internet) and no paid asset.
+        Route::get('/vendor/core-bank-master/app.css', function () {
+            return response()
+                ->file(__DIR__.'/../../resources/dist/css/app.css', ['Content-Type' => 'text/css']);
+        })->name('master.assets.css');
+
         // Retrofit (Task 8, plan 2026-12-24): route produksi /modules/{key} yang
         // sebelumnya SENGAJA tidak ada (lihat komentar lama di tests/TestCase.php,
         // dihapus task ini) — satu route per key TERDAFTAR di Registry, bukan satu
@@ -456,13 +467,18 @@ class MasterServiceProvider extends ServiceProvider
             // TIDAK ADA referensi ke $this sama sekali di dalam closure.
             Route::middleware(['web', "module.feature:$key", "module.permission:$key"])
                 ->get("/modules/$key", function () use ($key) {
+                    $bankCode = app(BankConfig::class)->code();
+                    $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                     return view('master::module-page', [
                         'moduleKey' => $key,
-                        'bankCode' => app(BankConfig::class)->code(),
+                        'bankCode' => $bankCode,
                         // Fix 2026-12-25: auth()->user()->role bisa berupa
                         // objek relasi Eloquent (lihat AuthRole), bukan
                         // selalu string -- lihat dokumentasi di sana.
-                        'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                        'role' => $role,
+                        'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                        'activeModuleKey' => $key,
                     ]);
                 })
                 ->name("master.modules.$key");
@@ -476,9 +492,14 @@ class MasterServiceProvider extends ServiceProvider
         // sebagai ModuleContract palsu hanya demi lolos Registry::has().
         Route::middleware(['web', 'feature.flag:samsat_rekonsiliasi_dana', 'module.permission:samsat_rekonsiliasi_dana'])
             ->get('/samsat/rekonsiliasi-dana', function () {
+                $bankCode = app(BankConfig::class)->code();
+                $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                 return view('master::samsat-fund-remittance-page', [
-                    'bankCode' => app(BankConfig::class)->code(),
-                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                    'bankCode' => $bankCode,
+                    'role' => $role,
+                    'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                    'activeModuleKey' => 'samsat_rekonsiliasi_dana',
                 ]);
             })
             ->name('master.samsat.fund-remittance.page');
@@ -489,9 +510,14 @@ class MasterServiceProvider extends ServiceProvider
 
         Route::middleware(['web', 'feature.flag:samsat_slip_deposit', 'module.permission:samsat_slip_deposit'])
             ->get('/samsat/slip-deposit', function () {
+                $bankCode = app(BankConfig::class)->code();
+                $role = \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role);
+
                 return view('master::samsat-slip-deposit-page', [
-                    'bankCode' => app(BankConfig::class)->code(),
-                    'role' => \CoreBank\Master\Support\AuthRole::resolve(auth()->user()?->role),
+                    'bankCode' => $bankCode,
+                    'role' => $role,
+                    'navItems' => app(\CoreBank\Master\Support\ModuleNavigationBuilder::class)->build($bankCode, $role ?? ''),
+                    'activeModuleKey' => 'samsat_slip_deposit',
                 ]);
             })
             ->name('master.samsat.slip-deposit.page');

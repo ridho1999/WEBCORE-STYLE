@@ -1,13 +1,7 @@
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="utf-8">
-    <title>Slip Setoran Samsat</title>
-    @livewireStyles
-</head>
-<body>
-    @livewire('master::livewire.samsat-slip-deposit-dashboard', ['bankCode' => $bankCode, 'role' => $role])
+@extends('master::layouts.app')
 
-    @livewireScripts
-</body>
-</html>
+@section('title', 'Slip Setoran Samsat')
+
+@section('content')
+    @livewire('master::livewire.samsat-slip-deposit-dashboard', ['bankCode' => $bankCode, 'role' => $role])
+@endsection

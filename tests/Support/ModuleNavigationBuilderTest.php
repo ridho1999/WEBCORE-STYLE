@@ -71,7 +71,7 @@ class ModuleNavigationBuilderTest extends TestCase
         $this->assertSame(['brand', 'merchant'], array_column($items, 'key'));
     }
 
-    public function test_only_two_queries_run_regardless_of_the_number_of_registered_modules(): void
+    public function test_only_four_queries_run_regardless_of_the_number_of_registered_modules(): void
     {
         $this->activate('demo', 'admin', 'merchant');
 
@@ -83,8 +83,34 @@ class ModuleNavigationBuilderTest extends TestCase
         app(ModuleNavigationBuilder::class)->build('demo', 'admin');
 
         // One bulk query against tenant_feature_flags, one against
-        // menu_permissions — never one exists() query per registered
-        // module (70+ modules would mean 140+ queries otherwise).
-        $this->assertSame(2, $queryCount);
+        // menu_permissions for the 70+ registered modules, plus one
+        // isActive() check per Samsat dashboard key (a small FIXED list of
+        // 2, not one per registered module) — never one exists() query per
+        // registered module (70+ modules would mean 140+ queries otherwise).
+        $this->assertSame(4, $queryCount);
+    }
+
+    public function test_includes_the_samsat_dashboards_when_active_and_allowed(): void
+    {
+        $this->activate('demo', 'admin', 'samsat_rekonsiliasi_dana');
+        $this->activate('demo', 'admin', 'samsat_slip_deposit');
+
+        $items = app(ModuleNavigationBuilder::class)->build('demo', 'admin');
+
+        $keys = array_column($items, 'key');
+        $this->assertContains('samsat_rekonsiliasi_dana', $keys);
+        $this->assertContains('samsat_slip_deposit', $keys);
+
+        $item = collect($items)->firstWhere('key', 'samsat_rekonsiliasi_dana');
+        $this->assertSame(route('master.samsat.fund-remittance.page'), $item['url']);
+    }
+
+    public function test_omits_the_samsat_dashboards_when_not_allowed(): void
+    {
+        $items = app(ModuleNavigationBuilder::class)->build('demo', 'admin');
+
+        $keys = array_column($items, 'key');
+        $this->assertNotContains('samsat_rekonsiliasi_dana', $keys);
+        $this->assertNotContains('samsat_slip_deposit', $keys);
     }
 }

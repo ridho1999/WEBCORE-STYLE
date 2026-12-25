@@ -43,4 +43,38 @@ class MenuPermissionServiceTest extends TestCase
         $this->assertTrue($service->canAccess('bank-a', 'admin', 'merchant'));
         $this->assertFalse($service->canAccess('bank-b', 'admin', 'merchant'));
     }
+
+    public function test_allowed_keys_returns_only_the_allowed_subset_in_one_query(): void
+    {
+        DB::table('menu_permissions')->insert([
+            ['bank_code' => 'bank-a', 'role' => 'admin', 'module_key' => 'merchant', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+            ['bank_code' => 'bank-a', 'role' => 'admin', 'module_key' => 'device', 'allowed' => false, 'created_at' => now(), 'updated_at' => now()],
+            ['bank_code' => 'bank-b', 'role' => 'admin', 'module_key' => 'brand', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $service = new MenuPermissionService();
+
+        $queryCount = 0;
+        DB::listen(function () use (&$queryCount): void {
+            $queryCount++;
+        });
+
+        $result = $service->allowedKeys('bank-a', 'admin', ['merchant', 'device', 'brand']);
+
+        $this->assertSame(['merchant'], $result);
+        $this->assertSame(1, $queryCount);
+    }
+
+    public function test_allowed_keys_returns_empty_array_for_empty_input_without_querying(): void
+    {
+        $service = new MenuPermissionService();
+
+        $queryCount = 0;
+        DB::listen(function () use (&$queryCount): void {
+            $queryCount++;
+        });
+
+        $this->assertSame([], $service->allowedKeys('bank-a', 'admin', []));
+        $this->assertSame(0, $queryCount);
+    }
 }

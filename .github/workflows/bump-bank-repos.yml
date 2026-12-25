@@ -1,0 +1,67 @@
+name: Bump bank repos
+
+# Dipicu tiap kali MASTER (repo ini) merilis versi baru — lihat
+# docs/superpowers/specs/2026-12-09-master-arsitektur-multi-repo.md,
+# "pipeline di repo master membuka merge request 'bump master to X.Y.Z'
+# otomatis ke tiap bank repo saat versi baru dirilis". bin/bump-bank-repos.php
+# yang melakukan pekerjaan sebenarnya — lihat komentar di file itu untuk
+# variabel environment yang dibutuhkan dan alasan tiap keputusan desain.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      new_version:
+        description: 'Versi MASTER (tanpa "v" di depan, mis. 1.4.0) — hanya untuk uji manual via workflow_dispatch, release.types=[released] sudah mengisi ini otomatis dari tag.'
+        required: true
+      dry_run:
+        description: 'Kalau "true", hanya cetak rencana (bank mana yang akan di-PR), tidak clone/push/buka PR apa pun.'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.5'
+          extensions: dom, curl, libxml, mbstring, zip, pcntl, pdo
+          coverage: none
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Determine new version
+        id: version
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.new_version }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run bump pipeline
+        env:
+          PORTAL_BASE_URL: ${{ secrets.PORTAL_BASE_URL }}
+          BUMP_BOT_TOKEN: ${{ secrets.BUMP_BOT_TOKEN }}
+          # WAJIB diisi manual sebagai repository secret sebelum workflow ini
+          # bisa benar-benar membuka PR (bukan cuma DRY_RUN) — lihat
+          # bin/bump-bank-repos.php untuk kebutuhan akses cross-repo-nya, dan
+          # README.md bagian "Keterbatasan verifikasi" untuk kenapa ini tidak
+          # bisa disediakan dari sandbox pengembangan.
+          BUMP_BOT_GH_TOKEN: ${{ secrets.BUMP_BOT_GH_TOKEN }}
+          NEW_VERSION: ${{ steps.version.outputs.value }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || '0' }}
+          GH_TOKEN: ${{ secrets.BUMP_BOT_GH_TOKEN }}
+        run: php bin/bump-bank-repos.php

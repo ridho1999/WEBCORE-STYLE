@@ -284,3 +284,51 @@ filter `$dontReport`/`shouldReport()` bawaan aplikasi host) otomatis terkirim ke
 dikirim hanya metadata teknis (`bank_code`, `master_version`), tidak pernah data
 bisnis/nasabah. Kegagalan `report()` (mis. channel `crash` tidak bisa ditulis) ditangkap
 secara lokal dan tidak pernah membuat exception kedua yang tidak tertangani.
+
+## Repo template bank & pipeline bump-bank-repos
+
+Dua hal yang disebut di spec (`docs/superpowers/specs/2026-12-09-master-arsitektur-multi-repo.md`,
+bagian "Build, Versioning & Distribusi Update" dan "Package Registry Privat & Template
+CI/CD") tapi belum pernah diimplementasikan sampai sekarang:
+
+1. **Template repo bank** — isinya host app Laravel tipis + `bank.config.php` +
+   `overrides/` + `tests/Contract/` starter, dipakai sebagai GitHub template repository
+   untuk `bank-<kode>` baru (dibuat dari luar sandbox pengembangan ini — lihat
+   "Keterbatasan verifikasi" di bawah).
+2. **`.github/workflows/bump-bank-repos.yml`** + `bin/bump-bank-repos.php` — begitu
+   MASTER rilis versi baru, pipeline ini mengambil daftar bank berrepo dari Portal
+   (`GET /api/internal/bank-repos`, lihat `portal-provisioning`'s `BankRepoListController`)
+   lewat token bersama `BUMP_BOT_TOKEN`, lalu membuka PR "bump master to X.Y.Z" ke tiap
+   repo bank yang versinya belum sama dengan rilis baru. Logic keputusan "bank mana yang
+   perlu di-bump" ada di `BankRepoBumpPlanner` (`src/Support/`), diuji penuh lewat
+   `tests/Support/BankRepoBumpPlannerTest.php`.
+
+### Setup yang masih harus dilakukan manual
+
+- `BUMP_BOT_GH_TOKEN` — personal access token berbutir halus (atau token GitHub App)
+  dengan akses tulis ke **setiap** repo `bank-<kode>` yang akan menerima PR bump,
+  disimpan sebagai repository secret di repo ini. Dipakai `bin/bump-bank-repos.php`
+  untuk clone+push+`gh pr create` ke repo lain.
+- `PORTAL_BASE_URL`/`BUMP_BOT_TOKEN` — sama seperti yang dipakai Portal sendiri (lihat
+  `config('services.bump_bot.token')` di `portal-provisioning`), disimpan sebagai
+  repository secret di repo ini juga.
+- Template repo di atas harus benar-benar dibuat sebagai GitHub template repository
+  dan path-nya diisi ke `GITHUB_TEMPLATE_REPO` (env Portal) sebelum
+  `GitHubRepoStubService::createRepo()` bisa dipakai sungguhan.
+
+### Keterbatasan verifikasi
+
+Sandbox pengembangan yang menulis pipeline ini **hanya punya kredensial GitHub
+berlingkup repo** (`portal-provisioning` dan repo ini) — tidak bisa membuat repo GitHub
+baru atau mendapat akses tulis lintas-repo. Karena itu:
+
+- Template repo dibangun dan diuji penuh (composer install nyata terhadap versi
+  `core-bank/master` yang sungguhan, `vendor/bin/phpunit` hijau) di sandbox, tapi
+  **belum pernah di-push** sebagai repo GitHub sungguhan atau ditandai sebagai template
+  — itu langkah manual.
+- `bin/bump-bank-repos.php`'s keputusan logic (`BankRepoBumpPlanner`) diuji penuh dan
+  hijau. Bagian clone/push/`gh pr create`-nya **tidak pernah dijalankan sungguhan**
+  (belum ada satu pun repo `bank-<kode>` sungguhan untuk ditarget, dan
+  `BUMP_BOT_GH_TOKEN` belum ada) — baca kode di `bin/bump-bank-repos.php` sebelum
+  mengandalkannya di produksi, dan uji dulu lewat `workflow_dispatch` dengan
+  `dry_run: true` begitu repo bank pertama sudah ada.

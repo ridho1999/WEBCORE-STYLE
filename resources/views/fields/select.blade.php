@@ -1,6 +1,7 @@
 <div class="flex flex-col gap-1">
-    <label class="text-sm font-medium text-gray-700">{{ $label }}</label>
-    <select wire:model="{{ $binding ?? $key }}" class="border border-gray-300 rounded px-3 py-1.5 text-sm">
+    <label class="block text-sm font-medium text-slate-700">{{ $label }}</label>
+    <select wire:model="{{ $binding ?? $key }}"
+            class="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200">
         {{-- Fix review finding I3: tanpa opsi kosong, tidak ada cara mengosongkan
              field select (brand, filter, dll.) lewat UI selain tombol Reset
              (ModuleFilterBar) — ModuleForm bahkan tidak punya tombol Reset sama

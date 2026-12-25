@@ -8,6 +8,7 @@ use CoreBank\Master\Console\Commands\PatchApply;
 use CoreBank\Master\Console\Commands\PatchCheck;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
 use CoreBank\Master\Console\Commands\SetFeatureFlag;
+use CoreBank\Master\Console\Commands\SyncFeatures;
 use CoreBank\Master\Http\Middleware\CheckFeatureFlag;
 use CoreBank\Master\Http\Middleware\CheckModuleFeatureGate;
 use CoreBank\Master\Http\Middleware\CheckModulePermission;
@@ -214,7 +215,7 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class, PatchApply::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, SyncFeatures::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class, PatchApply::class]);
 
         $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
 
@@ -423,6 +424,10 @@ class MasterServiceProvider extends ServiceProvider
             if ($this->app->runningInConsole()) {
                 $this->app->make(Schedule::class)
                     ->command(ReportFeatureStatus::class)
+                    ->everyFifteenMinutes();
+
+                $this->app->make(Schedule::class)
+                    ->command(SyncFeatures::class)
                     ->everyFifteenMinutes();
 
                 $this->app->make(Schedule::class)

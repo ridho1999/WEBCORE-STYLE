@@ -382,6 +382,95 @@ class ModuleTableTest extends TestCase
     }
 
     /**
+     * 2026-12-26 audit finding: runCustomAction() called CustomActionService
+     * (which only checks the custom action's OWN permission key, by design --
+     * see its docblock) and only re-checked the base module's feature-gate/
+     * permission afterwards, inside loadPage(). That means a menu_permissions
+     * row granting just the custom-action key -- without the base module
+     * permission, or with the base feature flag outright deactivated -- let
+     * the action run anyway, server-side, via a direct Livewire call.
+     * ensureAccessible() must run before the action executes, not only
+     * afterwards as a side effect of reloading the page.
+     *
+     * Every REAL custom action in this codebase (unlink_device, block,
+     * reset_password, reset_status) happens to route its write through
+     * CrudActionService::update(), which independently re-checks the base
+     * module's own accessibility before writing -- so proving this fix with
+     * unlink_device would pass even without it, verified by testing the
+     * unfixed code directly: the DB mutation is already blocked by that
+     * second, unrelated gate, which would make the test meaningless as a
+     * regression guard. ProbeModule below defines a handler with a directly
+     * observable side effect that does NOT go through CrudActionService, to
+     * isolate exactly what runCustomAction() itself is responsible for
+     * guarding -- the gap CustomActionService::run()'s own docblock says it
+     * deliberately leaves to its caller.
+     */
+    public function test_custom_action_is_rejected_when_the_base_module_feature_is_deactivated_mid_session(): void
+    {
+        app(\CoreBank\Master\Modules\Registry::class)->register('probe', ProbeModule::class);
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'probe', 'active' => true, 'activated_at' => now(),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('menu_permissions')->insert([
+            ['bank_code' => 'demo', 'role' => 'admin', 'module_key' => 'probe', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+            ['bank_code' => 'demo', 'role' => 'admin', 'module_key' => 'probe.touch', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        ProbeModule::$touched = false;
+
+        // mount() succeeds first (base permission/feature both fine at this
+        // point) -- matching test_refresh_after_permission_is_revoked_mid_
+        // session_is_denied's pattern, since ensureAccessible() already runs
+        // during the FIRST loadPage() call in mount(), so an inactive
+        // feature/missing permission at mount time would throw there, not
+        // inside runCustomAction() -- the bug this test targets is specific
+        // to access revoked AFTER a successful mount.
+        $component = Livewire::test(ModuleTable::class, ['moduleKey' => 'probe', 'bankCode' => 'demo', 'role' => 'admin']);
+
+        // The 'probe' feature is deactivated mid-session, but the custom
+        // action's own permission key is still granted (e.g. stale
+        // menu_permissions row, or an admin only remembered to flip the
+        // feature flag).
+        DB::table('tenant_feature_flags')->where('module_key', 'probe')->update(['active' => false]);
+
+        $this->expectException(ModuleAccessDeniedException::class);
+
+        try {
+            $component->call('runCustomAction', 'touch', 1);
+        } finally {
+            $this->assertFalse(ProbeModule::$touched, 'the handler must not have run');
+        }
+    }
+
+    public function test_custom_action_is_rejected_when_the_base_module_permission_is_revoked_mid_session(): void
+    {
+        app(\CoreBank\Master\Modules\Registry::class)->register('probe', ProbeModule::class);
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'probe', 'active' => true, 'activated_at' => now(),
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('menu_permissions')->insert([
+            ['bank_code' => 'demo', 'role' => 'admin', 'module_key' => 'probe', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+            ['bank_code' => 'demo', 'role' => 'admin', 'module_key' => 'probe.touch', 'allowed' => true, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        ProbeModule::$touched = false;
+
+        $component = Livewire::test(ModuleTable::class, ['moduleKey' => 'probe', 'bankCode' => 'demo', 'role' => 'admin']);
+
+        // The base 'probe' permission is revoked mid-session -- only the
+        // custom action's own permission key is left granted.
+        DB::table('menu_permissions')->where('bank_code', 'demo')->where('role', 'admin')->where('module_key', 'probe')->delete();
+
+        $this->expectException(ModuleAccessDeniedException::class);
+
+        try {
+            $component->call('runCustomAction', 'touch', 1);
+        } finally {
+            $this->assertFalse(ProbeModule::$touched, 'the handler must not have run');
+        }
+    }
+
+    /**
      * Regresi (ledger ruling, temuan reviewer akhir C4): sebelum fix, markup
      * tombol Edit adalah "$dispatch('module-form:open-edit', id: 1, row:
      * {...})" — TANPA kurung kurawal pembungkus di sekitar argumen kedua,
@@ -402,5 +491,37 @@ class ModuleTableTest extends TestCase
             "/\\\$dispatch\\('module-form:open-edit',\\s*\\{.*?\\}\\s*\\)/s",
             $html,
         );
+    }
+}
+
+/**
+ * Test-only fixture for the runCustomAction()/ensureAccessible() ordering
+ * tests above. Extends DeviceModule (so every ModuleContract method it
+ * doesn't override is already correctly implemented) but replaces
+ * customActions() with a single 'touch' action whose handler sets a static
+ * flag directly -- deliberately NOT routed through CrudActionService -- so
+ * the test can observe whether the handler ran without that second,
+ * unrelated gate masking the result.
+ */
+class ProbeModule extends \CoreBank\Master\Modules\Base\DeviceModule
+{
+    public static bool $touched = false;
+
+    public function key(): string
+    {
+        return 'probe';
+    }
+
+    public function customActions(): array
+    {
+        return [
+            'touch' => [
+                'label' => 'Touch',
+                'permission' => 'probe.touch',
+                'handler' => function (int|string $id, string $bankCode, string $role): void {
+                    self::$touched = true;
+                },
+            ],
+        ];
     }
 }

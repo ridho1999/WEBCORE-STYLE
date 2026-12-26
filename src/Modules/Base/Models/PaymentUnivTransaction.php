@@ -22,10 +22,12 @@ class PaymentUnivTransaction extends Model
     /**
      * account_number dimasker di audit log/export/tampilan (lihat
      * PaymentReportModule yang mengekspos kolom ini lewat UNION tiga tabel biller).
+     * card_no ditambahkan 2026-12-26 (temuan audit) -- lihat TransferTransaction
+     * untuk alasan masking-only, bukan SensitiveCast.
      */
     public function sensitiveKeys(): array
     {
-        return ['account_number'];
+        return ['account_number', 'card_no'];
     }
 
     /**

@@ -23,11 +23,16 @@ class TransferTransaction extends Model
 
     /**
      * account_number dimasker di audit log/export/tampilan (lihat
-     * TransferReportModule yang mengekspos kolom ini).
+     * TransferReportModule yang mengekspos kolom ini). card_no ditambahkan
+     * 2026-12-26 (temuan audit): nomor kartu asli, diekspos mentah lewat
+     * SaleReportModule -- lebih sensitif dari account_number, tapi tetap
+     * masking-only (bukan SensitiveCast): FeeBasedMdrSummaryModule dkk.
+     * mencocokkan prefix BIN lewat `card_no LIKE '...%'` raw SQL langsung
+     * ke kolom ini, yang akan rusak total kalau nilainya dienkripsi.
      */
     public function sensitiveKeys(): array
     {
-        return ['account_number'];
+        return ['account_number', 'card_no'];
     }
 
     /**

@@ -39,6 +39,31 @@ class SensitiveKeysCoverageTest extends TestCase
         yield 'TaxTransaction/account_number' => ['CoreBank\\Master\\Modules\\Base\\Models\\TaxTransaction', 'account_number'];
         yield 'PaymentUnivTransaction/account_number' => ['CoreBank\\Master\\Modules\\Base\\Models\\PaymentUnivTransaction', 'account_number'];
         yield 'PurchaseTransaction/account_number' => ['CoreBank\\Master\\Modules\\Base\\Models\\PurchaseTransaction', 'account_number'];
+
+        // 2026-12-26 audit finding: card_no (a real card PAN -- BIN-prefix
+        // matching logic such as `card_no LIKE '627653%'` in
+        // FeebasedMdrReportModule/FeeBasedMdrSummaryModule/MarketReportModule/
+        // PurchaseReportModule/SaleReportModule proves it isn't a token) sits
+        // on these same transaction tables and was displayed/exported fully
+        // unmasked by PinpadReportModule, PinpadV2ReportModule,
+        // SaleReportModule, PaymentReportModule, and SamsatV2ReportModule --
+        // more severe than the account_number/nik gap, since this is
+        // PCI-scoped data. Masking-only here, deliberately NOT SensitiveCast:
+        // the BIN-prefix LIKE matching above runs as raw SQL directly against
+        // this column, which real encryption would break outright (ciphertext
+        // has no relation to the plaintext's prefix). See the design note
+        // left with the user about this trade-off.
+        yield 'PinTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\PinTransaction', 'card_no'];
+        yield 'TransferTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\TransferTransaction', 'card_no'];
+        yield 'PaymentPlnTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\PaymentPlnTransaction', 'card_no'];
+        yield 'TaxTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\TaxTransaction', 'card_no'];
+        yield 'PaymentUnivTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\PaymentUnivTransaction', 'card_no'];
+        yield 'PurchaseTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\PurchaseTransaction', 'card_no'];
+        yield 'GeneralRetribusiTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\GeneralRetribusiTransaction', 'card_no'];
+        yield 'ParkTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\ParkTransaction', 'card_no'];
+        yield 'PasarTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\PasarTransaction', 'card_no'];
+        yield 'WasteTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\WasteTransaction', 'card_no'];
+        yield 'TicketTransaction/card_no' => ['CoreBank\\Master\\Modules\\Base\\Models\\TicketTransaction', 'card_no'];
     }
 
     /**

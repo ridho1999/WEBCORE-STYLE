@@ -4,6 +4,7 @@ namespace CoreBank\Master\Core;
 
 use CoreBank\Master\Console\Commands\BackupDatabase;
 use CoreBank\Master\Console\Commands\BackupRestore;
+use CoreBank\Master\Console\Commands\EncryptLegacyPii;
 use CoreBank\Master\Console\Commands\PatchApply;
 use CoreBank\Master\Console\Commands\PatchCheck;
 use CoreBank\Master\Console\Commands\ReportFeatureStatus;
@@ -215,7 +216,7 @@ class MasterServiceProvider extends ServiceProvider
             fn ($app) => new OverrideLocator($app->make(BankConfig::class)->overridesPath())
         );
 
-        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, SyncFeatures::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class, PatchApply::class]);
+        $this->commands([ReportFeatureStatus::class, SetFeatureFlag::class, SyncFeatures::class, BackupDatabase::class, BackupRestore::class, PatchCheck::class, PatchApply::class, EncryptLegacyPii::class]);
 
         $this->app->singleton(CrashReporterContract::class, LogCrashReporter::class);
 

@@ -29,6 +29,23 @@ class DatabaseBackupService
     public function backup(): string
     {
         $path = rtrim(config('master.backup.path'), DIRECTORY_SEPARATOR);
+
+        // 2026-12-26 audit finding (Fork A): the backup filename below is
+        // built directly from BankConfig::code(), which this class never
+        // validates itself -- unlike the canonical bank-code format check
+        // already enforced elsewhere (GitHubRepoStubService::createRepo()).
+        // Low real-world reachability (the config file comes from Portal's
+        // own already-validated provisioning flow and lives on the bank's
+        // own server), but defense-in-depth: a malformed code() -- e.g.
+        // containing "/" or ".." -- must not be allowed to steer the
+        // backup file path outside the intended backup directory. Fail
+        // before any mysqldump process runs, not after.
+        $bankCode = app(BankConfig::class)->code();
+
+        if (! preg_match('/^[a-z0-9][a-z0-9-]*$/', $bankCode)) {
+            throw new RuntimeException("Invalid bank code format: '{$bankCode}'; no backup was attempted");
+        }
+
         $connection = DatabaseConnectionResolver::tenant();
         $client = new DatabaseClient($this->runner, $connection);
         $inventory = $this->takeInventory($client);
@@ -55,7 +72,7 @@ class DatabaseBackupService
             throw new RuntimeException('mysqldump produced an incomplete dump (no "Dump completed" marker); no backup file was written');
         }
 
-        $file = $path.'/'.app(BankConfig::class)->code().'-'.now()->format('Y_m_d_His').'.sql.gz';
+        $file = $path.'/'.$bankCode.'-'.now()->format('Y_m_d_His').'.sql.gz';
 
         // umask 0077 masks out every group/other bit for whatever this creates —
         // file_put_contents()'s default 0666 request becomes 0600 from the

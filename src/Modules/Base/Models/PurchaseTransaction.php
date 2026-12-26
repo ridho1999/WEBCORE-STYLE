@@ -20,11 +20,13 @@ class PurchaseTransaction extends Model
 
     /**
      * account_number dimasker di audit log/export/tampilan (lihat
-     * PurchaseReportModule yang mengekspos kolom ini).
+     * PurchaseReportModule yang mengekspos kolom ini). card_no ditambahkan
+     * 2026-12-26 (temuan audit) -- lihat TransferTransaction untuk alasan
+     * masking-only, bukan SensitiveCast.
      */
     public function sensitiveKeys(): array
     {
-        return ['account_number'];
+        return ['account_number', 'card_no'];
     }
 
     /**

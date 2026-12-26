@@ -181,6 +181,18 @@ class ModuleTable extends Component
 
     public function runCustomAction(string $actionKey, int|string $id): void
     {
+        // 2026-12-26 audit finding: CustomActionService::run() only checks
+        // the custom action's OWN permission key (by design — see its own
+        // docblock), never a substitute for the base module's feature-gate/
+        // permission check. ensureAccessible() used to only run afterwards,
+        // as a side effect of loadPage() reloading the table — by then the
+        // action had already executed. A menu_permissions row granting just
+        // the custom-action key (e.g. 'device.unlink_device'), without the
+        // base 'device' permission, or with the 'device' feature flag
+        // outright deactivated, let the action run anyway via a direct
+        // Livewire call. Must run before the action, not only after.
+        $this->ensureAccessible();
+
         $module = app(Registry::class)->resolve($this->moduleKey, app(OverrideLocator::class));
 
         app(CustomActionService::class)->run($module, $actionKey, $id, $this->bankCode, $this->role);

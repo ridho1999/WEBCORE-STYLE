@@ -90,6 +90,15 @@ use CoreBank\Master\Modules\Base\RekapSummaryModule;
 use CoreBank\Master\Modules\Base\InventoryReportModule;
 use CoreBank\Master\Modules\Base\StatusMerchantReportModule;
 use CoreBank\Master\Modules\Base\StatusTrxReportModule;
+use CoreBank\Master\Modules\Base\BankModule;
+use CoreBank\Master\Modules\Base\TicketModule;
+use CoreBank\Master\Modules\Base\TicketTypeModule;
+use CoreBank\Master\Modules\Base\RetribusiGeneralModule;
+use CoreBank\Master\Modules\Base\RetribusiGeneralTypeModule;
+use CoreBank\Master\Modules\Base\FeebasedProductModule;
+use CoreBank\Master\Modules\Base\ParkMembershipModule;
+use CoreBank\Master\Modules\Base\TokoModule;
+use CoreBank\Master\Modules\Base\WasteMemberModule;
 use CoreBank\Master\Modules\Exceptions\RendersUserFacingError;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -198,6 +207,19 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('laporan_samsat', SamsatReportModule::class);
             $registry->register('summary_samsat', SamsatSummaryModule::class);
             $registry->register('laporan_status_trx', StatusTrxReportModule::class);
+            // Batch Bank NTT — katalog Ref bermodel sudah ada (reff_bank,
+            // reff_ticket(_type), reff_general(_type), reff_fee_based_product,
+            // park_membership, toko, waste_member) tapi belum punya jalur CRUD
+            // terkelola sebelum batch ini.
+            $registry->register('bank', BankModule::class);
+            $registry->register('ticket', TicketModule::class);
+            $registry->register('ticket_type', TicketTypeModule::class);
+            $registry->register('retribusi_general', RetribusiGeneralModule::class);
+            $registry->register('retribusi_general_type', RetribusiGeneralTypeModule::class);
+            $registry->register('feebased_product', FeebasedProductModule::class);
+            $registry->register('park_membership', ParkMembershipModule::class);
+            $registry->register('toko', TokoModule::class);
+            $registry->register('waste_member', WasteMemberModule::class);
             $registry->register('summary_rekap', RekapSummaryModule::class);
             $registry->register('monitoring_edc', MonitoringEdcModule::class);
             $registry->register('laporan_status_merchant', StatusMerchantReportModule::class);

@@ -95,6 +95,15 @@ class ModuleCatalog
             'monitoring_edc' => 'Monitoring EDC',
             'laporan_status_merchant' => 'Laporan Status Merchant',
             'laporan_inventory' => 'Laporan Inventory',
+            'bank' => 'Bank Tujuan Transfer',
+            'ticket' => 'Kategori Tiket',
+            'ticket_type' => 'Tipe Tiket',
+            'retribusi_general' => 'Kategori Retribusi Umum',
+            'retribusi_general_type' => 'Tipe Retribusi Umum',
+            'feebased_product' => 'Produk Fee-Based',
+            'park_membership' => 'Membership Parkir',
+            'toko' => 'Toko',
+            'waste_member' => 'Member Retribusi Sampah',
         ];
     }
 }

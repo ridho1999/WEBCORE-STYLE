@@ -134,9 +134,11 @@ class CrudActionService
         }
 
         if ($excludeId !== null) {
+            $idColumn = $module->baseQuery()->getModel()->getKeyName();
+
             foreach ($rules as $field => $ruleList) {
                 $rules[$field] = array_map(
-                    fn ($rule) => $this->ignoreCurrentRowOnUniqueRule($rule, $field, $excludeId),
+                    fn ($rule) => $this->ignoreCurrentRowOnUniqueRule($rule, $field, $excludeId, $idColumn),
                     $ruleList,
                 );
             }
@@ -149,7 +151,17 @@ class CrudActionService
         }
     }
 
-    private function ignoreCurrentRowOnUniqueRule(mixed $rule, string $field, int|string $excludeId): mixed
+    /**
+     * $idColumn: the module's actual primary key column (Model::getKeyName()),
+     * passed through to ->ignore() explicitly. Rule::unique(...)->ignore($id)
+     * defaults its own "which column holds $id" to the literal string 'id'
+     * when $id isn't an Eloquent Model instance (see vendor Unique::ignore()) —
+     * correct by coincidence for every module whose model's primary key really
+     * is a column named 'id', but wrong for a model with a manual, differently
+     * named key (e.g. BankModule's ReffBank, keyed on bank_code): the ignore
+     * clause would reference a column that table doesn't have at all.
+     */
+    private function ignoreCurrentRowOnUniqueRule(mixed $rule, string $field, int|string $excludeId, string $idColumn = 'id'): mixed
     {
         if (! is_string($rule) || ! str_starts_with($rule, 'unique:')) {
             return $rule;
@@ -157,6 +169,6 @@ class CrudActionService
 
         [$table, $column] = array_pad(explode(',', substr($rule, strlen('unique:')), 2), 2, null);
 
-        return Rule::unique($table, $column ?? $field)->ignore($excludeId);
+        return Rule::unique($table, $column ?? $field)->ignore($excludeId, $idColumn);
     }
 }

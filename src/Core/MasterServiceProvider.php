@@ -99,6 +99,11 @@ use CoreBank\Master\Modules\Base\FeebasedProductModule;
 use CoreBank\Master\Modules\Base\ParkMembershipModule;
 use CoreBank\Master\Modules\Base\TokoModule;
 use CoreBank\Master\Modules\Base\WasteMemberModule;
+use CoreBank\Master\Modules\Base\PenaltyModule;
+use CoreBank\Master\Modules\Base\PenaltyParkModule;
+use CoreBank\Master\Modules\Base\SelfAssessmentModule;
+use CoreBank\Master\Modules\Base\MerchantCloseModule;
+use CoreBank\Master\Modules\Base\MerchantPassiveModule;
 use CoreBank\Master\Modules\Exceptions\RendersUserFacingError;
 use CoreBank\Master\Modules\Registry;
 use CoreBank\Master\Modules\Support\OverrideLocator;
@@ -224,6 +229,17 @@ class MasterServiceProvider extends ServiceProvider
             $registry->register('monitoring_edc', MonitoringEdcModule::class);
             $registry->register('laporan_status_merchant', StatusMerchantReportModule::class);
             $registry->register('laporan_inventory', InventoryReportModule::class);
+            // Batch Bank NTT (lanjutan) — 7 feature_code Tier-C yang semula
+            // "belum didaftarkan (sengaja)": 5 buildable (Penalty, PenaltyPark,
+            // SelfAssessment, MerchantClose, MerchantPassive); MENU_MANAGEMENT
+            // sudah tergantikan oleh MenuPermissionService/menu_permissions
+            // package ini sendiri (bukan diport); USER_EDC ditangguhkan (lihat
+            // laporan ke user — menyentuh skema tabel users/auth).
+            $registry->register('penalty', PenaltyModule::class);
+            $registry->register('penalty_park', PenaltyParkModule::class);
+            $registry->register('self_assessment', SelfAssessmentModule::class);
+            $registry->register('merchant_close', MerchantCloseModule::class);
+            $registry->register('merchant_passive', MerchantPassiveModule::class);
 
             return $registry;
         });

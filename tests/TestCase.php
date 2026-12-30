@@ -1110,6 +1110,60 @@ abstract class TestCase extends Orchestra
             $table->decimal('tunggakan_denda_admtnk', 15, 2)->nullable();
             $table->timestamps();
         });
+
+        // Retrofit (Bank NTT, 2026-12-30): tiga tabel baru untuk batch Tier-C
+        // (reff_retribution, reff_penalty, reff_self_assessment_whitelist) --
+        // lihat PenaltyModule/PenaltyParkModule/SelfAssessmentModule. Nama
+        // reff_retribution SENGAJA BERBEDA dari reff_general/ReffGeneral yang
+        // sudah ada (RetribusiGeneralModule) -- skema on-prem asli memakai
+        // reff_retribution khusus untuk join label kategori di reff_penalty
+        // (retribution_id 1=parkir, 2/3=umum/hewan), terpisah dari katalog
+        // reff_general yang sudah dibangun lebih dulu. Lihat catatan di
+        // PenaltyModule untuk detail ketidaksesuaian nama ini.
+        Schema::create('reff_retribution', function (Blueprint $table) {
+            $table->id();
+            $table->string('name');
+            $table->timestamps();
+        });
+
+        Schema::create('reff_penalty', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('retribution_id')->constrained('reff_retribution');
+            $table->foreignId('cabang_id')->nullable()->constrained('reff_cabang');
+            $table->boolean('is_percentage')->default(false);
+            $table->decimal('amount', 15, 2)->default(0);
+            $table->decimal('percentage', 8, 4)->default(0);
+            $table->boolean('is_active')->default(true);
+            $table->timestamps();
+        });
+
+        // Typo "assesment" di project lama (reff_self_assesment_whitelist)
+        // sengaja DIPERBAIKI di sini -- tabel baru milik package ini, bukan
+        // tabel fisik lama yang harus disalin apa adanya (lihat konvensi
+        // "padanan bersih" modul Ref lain).
+        Schema::create('reff_self_assessment_whitelist', function (Blueprint $table) {
+            $table->id();
+            $table->foreignId('kota_id')->nullable()->constrained('reff_kota');
+            $table->string('mid')->nullable();
+            $table->boolean('is_market_active')->default(false);
+            $table->boolean('is_waste_active')->default(false);
+            $table->timestamps();
+        });
+
+        // Retrofit (Bank NTT, 2026-12-30): empat kolom tambahan dipakai
+        // MerchantCloseModule/MerchantPassiveModule -- padanan dari
+        // close_reason/reopen_at/reopen_by/reopen_reason di MerchantCloseHandler
+        // project lama (lihat open_merchant case). Nullable, aditif, tidak
+        // mengubah perilaku modul Merchant yang sudah ada -- pola sama persis
+        // seperti retrofit cabang_id/nmid/kota_id/business_type_id/close_at
+        // di atas. reopen_by disengaja string (bukan FK ke users) karena
+        // skema lama menyimpan admin id mentah tanpa constraint.
+        Schema::table('merchants', function (Blueprint $table) {
+            $table->string('close_reason')->nullable();
+            $table->dateTime('reopen_at')->nullable();
+            $table->string('reopen_by')->nullable();
+            $table->string('reopen_reason')->nullable();
+        });
     }
 
     // Retrofit (Task 8, plan 2026-12-24): defineRoutes() test-only DIHAPUS —

@@ -104,6 +104,11 @@ class ModuleCatalog
             'park_membership' => 'Membership Parkir',
             'toko' => 'Toko',
             'waste_member' => 'Member Retribusi Sampah',
+            'penalty' => 'Denda Retribusi',
+            'penalty_park' => 'Denda Parkir',
+            'self_assessment' => 'Self Assessment',
+            'merchant_close' => 'Merchant Tutup',
+            'merchant_passive' => 'Merchant Pasif',
         ];
     }
 }

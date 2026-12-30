@@ -2,9 +2,9 @@
 
 ## [Unreleased]
 
-## [v1.4.0] - 2026-12-30
+## [v1.5.0] - 2026-12-30
 
-v1.4.0: Bank NTT Reference-Table Catalog
+v1.5.0: Bank NTT Reference-Table Catalog
 
 Adds 9 thin ModuleContract wrappers for Ref catalogs whose Eloquent models
 already existed but had no managed CRUD screen yet (surfaced while mapping

@@ -2,6 +2,7 @@
 
 namespace CoreBank\Master\Tests\Services;
 
+use CoreBank\Master\Modules\Base\BankModule;
 use CoreBank\Master\Modules\Base\MerchantModule;
 use CoreBank\Master\Modules\Base\Models\Merchant;
 use CoreBank\Master\Modules\Exceptions\ActionNotEnabledException;
@@ -202,5 +203,46 @@ class CrudActionServiceTest extends TestCase
         );
 
         $this->assertSame('Toko Baru', $updated->name);
+    }
+
+    /**
+     * Bank NTT batch: BankModule's model (ReffBank) has a manual, non-'id'
+     * primary key (bank_code). ignoreCurrentRowOnUniqueRule() used to call
+     * Rule::unique(...)->ignore($excludeId) without an idColumn, which
+     * defaults to the literal column 'id' (see vendor Unique::ignore()) --
+     * a column reff_bank doesn't have. Before the fix, updating any field on
+     * a BankModule row (even leaving bank_code unchanged) throws, because the
+     * unique-ignore clause references a nonexistent 'id' column.
+     */
+    public function test_updating_a_row_whose_model_has_a_non_id_primary_key_does_not_fail(): void
+    {
+        DB::table('tenant_feature_flags')->insert([
+            'module_key' => 'bank',
+            'active' => true,
+            'activated_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('menu_permissions')->insert([
+            'bank_code' => 'demo',
+            'role' => 'admin',
+            'module_key' => 'bank',
+            'allowed' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $bank = (new CrudActionService())->create(new BankModule(), ['bank_code' => 'BCA', 'bank_name' => 'Bank BCA'], 'demo', 'admin');
+
+        $updated = (new CrudActionService())->update(
+            new BankModule(),
+            $bank->getKey(),
+            ['bank_code' => 'BCA', 'bank_name' => 'Bank Central Asia'],
+            'demo',
+            'admin',
+        );
+
+        $this->assertSame('Bank Central Asia', $updated->bank_name);
     }
 }

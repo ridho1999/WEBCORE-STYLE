@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-30
+
+v1.4.0: Bank NTT Reference-Table Catalog
+
+Adds 9 thin ModuleContract wrappers for Ref catalogs whose Eloquent models
+already existed but had no managed CRUD screen yet (surfaced while mapping
+Bank NTT's on-prem menu list to this package's module catalog): bank,
+ticket, ticket_type, retribusi_general, retribusi_general_type,
+feebased_product, park_membership, toko, waste_member.
+
+Also fixes a CrudActionService bug affecting any module whose model's
+primary key column isn't literally named 'id' (e.g. BankModule's
+bank_code): the unique-validation ignore clause now targets the module's
+real key column instead of defaulting to 'id'.
+
 - feat: friendly Indonesian error pages + real compiled Tailwind CSS
 - style: polish all Livewire fragments with consistent Tailwind card/form styling
 - feat: shared Tailwind-styled layout (topbar+sidebar+card), replacing bare HTML shell
